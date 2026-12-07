@@ -522,6 +522,8 @@
         endDate={pub.endDate}
         totalRounds={pub.totalRounds}
         roundNumber={activeRound.roundNumber}
+        evenKomi={pub.evenKomi}
+        handicapKomi={pub.handicapKomi}
         games={activeRound.games}
         players={pub.players}
         {lang}

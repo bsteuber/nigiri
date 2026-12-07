@@ -58,9 +58,6 @@ describe('pairRound (MacMahon & Swiss)', () => {
         const b = players.find((p) => p.id === g.blackId)!;
         if (w.rank >= -1 && b.rank >= -1) {
           expect(g.handicap).toBe(0);
-          expect(g.komi).toBe(6.5);
-        } else if (g.handicap > 0) {
-          expect(g.komi).toBe(0.5);
         }
 
         // Simulate deterministic outcomes
@@ -148,7 +145,6 @@ describe('pairRound (MacMahon & Swiss)', () => {
         whiteId: 'p1',
         blackId: 'p4',
         handicap: 0,
-        komi: 6.5,
         result: 'unknown',
         locked: true,
       },
@@ -201,7 +197,6 @@ describe('pairRound (MacMahon & Swiss)', () => {
       whiteId: 'p3',
       blackId: null,
       handicap: 0,
-      komi: 0,
       result: 'white',
       locked: true,
     };
@@ -241,7 +236,6 @@ describe('pairRound (MacMahon & Swiss)', () => {
         whiteId: players[i]!.id,
         blackId: players[i + 1]!.id,
         handicap: 0,
-        komi: 6.5,
         result: (i / 2) % 2 === 0 ? 'white' : 'black',
       });
     }

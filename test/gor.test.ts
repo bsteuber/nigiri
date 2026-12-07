@@ -46,12 +46,11 @@ describe('2021 EGF GoR impact calculator', () => {
       whiteId: 'a',
       blackId: 'b',
       handicap: 0,
-      komi: 6.5,
       result: 'white',
     };
 
-    const win2000 = computeGameGorDelta(evenWin, 'a', 2000, 2000, 'A');
-    const loss2000 = computeGameGorDelta(evenWin, 'b', 2000, 2000, 'A');
+    const win2000 = computeGameGorDelta(evenWin, 'a', 2000, 2000, 'A', 6.5);
+    const loss2000 = computeGameGorDelta(evenWin, 'b', 2000, 2000, 'A', 6.5);
     expect(win2000.rated).toBe(true);
     expect(win2000.expectedScore).toBeCloseTo(0.5, 10);
     // con(2000) * 0.5 + bonus(2000) = 19.983031 * 0.5 + 0.754649 = 10.746165
@@ -60,13 +59,13 @@ describe('2021 EGF GoR impact calculator', () => {
     expect(loss2000.delta).toBeCloseTo(-9.2369, 4);
 
     const drawGame: Game = { ...evenWin, result: 'jigo' };
-    const draw2000 = computeGameGorDelta(drawGame, 'a', 2000, 2000, 'A');
+    const draw2000 = computeGameGorDelta(drawGame, 'a', 2000, 2000, 'A', 6.5);
     expect(draw2000.rated).toBe(true);
     expect(draw2000.delta).toBeCloseTo(egfBonus(2000), 10);
 
     // Upset win: 1800 beats 2200
     const upsetGame: Game = { ...evenWin, result: 'black' };
-    const upset = computeGameGorDelta(upsetGame, 'b', 1800, 2200, 'A');
+    const upset = computeGameGorDelta(upsetGame, 'b', 1800, 2200, 'A', 6.5);
     const expectedSe = egfExpectedScore(1800, 2200, 'black', 0, 6.5);
     expect(expectedSe).toBeLessThan(0.15);
     expect(upset.rated).toBe(true);
@@ -99,10 +98,9 @@ describe('2021 EGF GoR impact calculator', () => {
       whiteId: 'w',
       blackId: 'b',
       handicap: 2,
-      komi: 0.5,
       result: 'black',
     };
-    const bDelta = computeGameGorDelta(h2Game, 'b', 1850, 2000, 'A');
+    const bDelta = computeGameGorDelta(h2Game, 'b', 1850, 2000, 'A', 0.5);
     expect(bDelta.delta).toBeCloseTo(egfCon(1850) * 0.5 + egfBonus(1850), 10);
   });
 
@@ -114,14 +112,13 @@ describe('2021 EGF GoR impact calculator', () => {
       whiteId: 'w',
       blackId: 'b',
       handicap: 0,
-      komi: 6.5,
       result: 'white',
     };
-    const dA = computeGameGorDelta(g, 'w', 2100, 2050, 'A');
-    const dB = computeGameGorDelta(g, 'w', 2100, 2050, 'B');
-    const dC = computeGameGorDelta(g, 'w', 2100, 2050, 'C');
-    const dD = computeGameGorDelta(g, 'w', 2100, 2050, 'D');
-    const dX = computeGameGorDelta(g, 'w', 2100, 2050, 'X');
+    const dA = computeGameGorDelta(g, 'w', 2100, 2050, 'A', 6.5);
+    const dB = computeGameGorDelta(g, 'w', 2100, 2050, 'B', 6.5);
+    const dC = computeGameGorDelta(g, 'w', 2100, 2050, 'C', 6.5);
+    const dD = computeGameGorDelta(g, 'w', 2100, 2050, 'D', 6.5);
+    const dX = computeGameGorDelta(g, 'w', 2100, 2050, 'X', 6.5);
 
     expect(dB.delta).toBeCloseTo(dA.delta * 0.75, 10);
     expect(dC.delta).toBeCloseTo(dA.delta * 0.5, 10);
@@ -137,7 +134,6 @@ describe('2021 EGF GoR impact calculator', () => {
       whiteId: 'w',
       blackId: 'b',
       handicap: 0,
-      komi: 6.5,
       result: 'white',
     };
 
@@ -148,21 +144,21 @@ describe('2021 EGF GoR impact calculator', () => {
       'both_win',
       'both_lose',
     ] as const) {
-      expect(computeGameGorDelta({ ...base, result }, 'w', 2000, 2000, 'A')).toEqual({
+      expect(computeGameGorDelta({ ...base, result }, 'w', 2000, 2000, 'A', 6.5)).toEqual({
         rated: false,
         delta: 0,
       });
     }
 
     // Bye
-    expect(computeGameGorDelta({ ...base, blackId: null }, 'w', 2000, 2000, 'A')).toEqual({
+    expect(computeGameGorDelta({ ...base, blackId: null }, 'w', 2000, 2000, 'A', 6.5)).toEqual({
       rated: false,
       delta: 0,
     });
 
     // Zero or negative pre-tournament GoR
-    expect(computeGameGorDelta(base, 'w', 0, 2000, 'A')).toEqual({ rated: false, delta: 0 });
-    expect(computeGameGorDelta(base, 'w', 2000, -100, 'A')).toEqual({ rated: false, delta: 0 });
+    expect(computeGameGorDelta(base, 'w', 0, 2000, 'A', 6.5)).toEqual({ rated: false, delta: 0 });
+    expect(computeGameGorDelta(base, 'w', 2000, -100, 'A', 6.5)).toEqual({ rated: false, delta: 0 });
   });
 
   test('uses additive pre-tournament ratings across multiple rounds and populates StandingEntry', () => {
@@ -180,13 +176,13 @@ describe('2021 EGF GoR impact calculator', () => {
     ];
 
     const games: Game[] = [
-      { id: 'r1', round: 1, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 0, komi: 6.5, result: 'white' },
-      { id: 'r1b', round: 1, table: 0, whiteId: 'p3', blackId: null, handicap: 0, komi: 0, result: 'white' },
-      { id: 'r2', round: 2, table: 1, whiteId: 'p1', blackId: 'p3', handicap: 0, komi: 6.5, result: 'white' },
-      { id: 'r3', round: 3, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 0, komi: 6.5, result: 'white_by_default' },
+      { id: 'r1', round: 1, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 0, result: 'white' },
+      { id: 'r1b', round: 1, table: 0, whiteId: 'p3', blackId: null, handicap: 0, result: 'white' },
+      { id: 'r2', round: 2, table: 1, whiteId: 'p1', blackId: 'p3', handicap: 0, result: 'white' },
+      { id: 'r3', round: 3, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 0, result: 'white_by_default' },
     ];
 
-    const singleWin = computeGameGorDelta(games[0]!, 'p1', 2000, 2000, 'A').delta;
+    const singleWin = computeGameGorDelta(games[0]!, 'p1', 2000, 2000, 'A', 6.5).delta;
     const impactMap = computeTournamentGorImpact(players, games, config, 3);
     const p1Impact = impactMap.get('p1')!;
     expect(p1Impact.ratedGames).toBe(2); // R3 forfeit excluded
@@ -204,6 +200,16 @@ describe('2021 EGF GoR impact calculator', () => {
     expect(s1.roundCells[2]!.forfeit).toBe(true);
     expect(s1.roundCells[2]!.gorDelta).toBeNull();
     expect(s1.gorImpact?.totalDelta).toBeCloseTo(2 * singleWin, 10);
+
+    // Changing tournament evenKomi to <= 1.5 dynamically applies the low-komi offset to existing games
+    const lowKomiConfig = { ...config, handicap: { ...config.handicap, evenKomi: 0.5 } };
+    const lowKomiWin = computeGameGorDelta(games[0]!, 'p1', 2000, 2000, 'A', 0.5).delta;
+    expect(lowKomiWin).toBeGreaterThan(singleWin);
+    const lowKomiStandings = computeStandings(players, games, lowKomiConfig, 3);
+    expect(lowKomiStandings.find((s) => s.player.id === 'p1')!.gorImpact?.totalDelta).toBeCloseTo(
+      2 * lowKomiWin,
+      10,
+    );
   });
 
   test('clamps estimatedRating into [-900, 3299] in both computeTournamentGorImpact and computeStandings', () => {
@@ -231,7 +237,6 @@ describe('2021 EGF GoR impact calculator', () => {
         whiteId: 'opp',
         blackId: 'low',
         handicap: 9,
-        komi: 0.5,
         result: 'white',
       });
       // High wins 20 Class-A games -> exceeds 3299 if unclamped
@@ -242,7 +247,6 @@ describe('2021 EGF GoR impact calculator', () => {
         whiteId: 'high',
         blackId: 'topOpp',
         handicap: 0,
-        komi: 6.5,
         result: 'white',
       });
     }

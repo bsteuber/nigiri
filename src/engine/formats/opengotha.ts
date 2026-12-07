@@ -543,7 +543,6 @@ export function importOpenGothaXml(xml: string): OpenGothaImportResult {
       whiteId: white.id,
       blackId: black.id,
       handicap,
-      komi: handicap > 0 ? config.handicap.handicapKomi : config.handicap.evenKomi,
       result: nigiriResultFromOg(a.result ?? 'RESULT_UNKNOWN'),
     });
   }
@@ -570,7 +569,6 @@ export function importOpenGothaXml(xml: string): OpenGothaImportResult {
       whiteId: p.id,
       blackId: null,
       handicap: 0,
-      komi: 0,
       result: 'white',
     });
   }

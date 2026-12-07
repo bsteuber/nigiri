@@ -207,7 +207,6 @@ const DICT = {
   white: { de: 'Weiß', en: 'White' },
   black: { de: 'Schwarz', en: 'Black' },
   handicap: { de: 'Vorgabe', en: 'HC' },
-  komi: { de: 'Komi', en: 'Komi' },
   result: { de: 'Ergebnis', en: 'Result' },
   bye: { de: 'Freilos', en: 'Bye' },
   lock: { de: 'Sperren', en: 'Lock' },

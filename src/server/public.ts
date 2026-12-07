@@ -51,6 +51,8 @@ export interface PublicTournamentState {
   publishedRound: number;
   system: PairingSystem;
   useDeclaredRank: boolean;
+  evenKomi: number;
+  handicapKomi: number;
   publicResultsUrl?: string;
   timeSystem: TimeSystem;
   placementCriteria: Criterion[];
@@ -135,7 +137,6 @@ export function getPublicTournamentState(
       whiteId: g.whiteId,
       blackId: g.blackId,
       handicap: g.handicap,
-      komi: g.komi,
       result: g.result,
       drawnUpDown: g.drawnUpDown,
     };
@@ -178,6 +179,8 @@ export function getPublicTournamentState(
     publishedRound: maxPublished,
     system: tournament.config.system,
     useDeclaredRank: tournament.config.useDeclaredRank,
+    evenKomi: tournament.config.handicap.evenKomi,
+    handicapKomi: tournament.config.handicap.handicapKomi,
     ...(safePublicResultsUrl ? { publicResultsUrl: safePublicResultsUrl } : {}),
     timeSystem: tournament.config.timeSystem,
     placementCriteria: tournament.config.placementCriteria,

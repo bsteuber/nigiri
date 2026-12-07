@@ -1,4 +1,5 @@
 import { clampGor, computeEgfClass, computeGameGorDelta, egfClassWeight } from './gor.ts';
+import { computeKomi } from './handicap.ts';
 import { effectiveRank, MIN_RANK } from './rank.ts';
 import type {
   Criterion,
@@ -625,7 +626,6 @@ export function computeStandings(
           forfeit: false,
           color: null,
           handicap: 0,
-          komi: 0,
           opponentId: null,
           opponentPlace: null,
           opponentName: null,
@@ -642,7 +642,6 @@ export function computeStandings(
           forfeit: false,
           color: null,
           handicap: 0,
-          komi: 0,
           opponentId: null,
           opponentPlace: null,
           opponentName: null,
@@ -699,7 +698,14 @@ export function computeStandings(
 
       let gorDelta: number | null = null;
       if (egfRated && oppPlayer) {
-        const gd = computeGameGorDelta(g, pid, entry.player.rating, oppPlayer.rating, egfClass);
+        const gd = computeGameGorDelta(
+          g,
+          pid,
+          entry.player.rating,
+          oppPlayer.rating,
+          egfClass,
+          computeKomi(g.handicap, config.handicap),
+        );
         if (gd.rated) {
           gorDelta = gd.delta;
           totalGorDelta += gd.delta;
@@ -713,7 +719,6 @@ export function computeStandings(
         forfeit,
         color: cellColor,
         handicap: g.handicap,
-        komi: g.komi,
         opponentId: oppId,
         opponentPlace: oppNum > 0 ? oppNum : null,
         opponentName: oppPlayer ? `${oppPlayer.lastName} ${oppPlayer.firstName}`.trim() : null,

@@ -498,12 +498,6 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     });
     expect(addFifthRes.status).toBe(201);
 
-    const intKomiPatch = await fetch(`${baseUrl}/api/tournaments/live-http-cup`, {
-      method: 'PATCH',
-      headers: authHeaders,
-      body: JSON.stringify({ config: { handicap: { evenKomi: 7 } } }),
-    });
-    expect(intKomiPatch.status).toBe(200);
     const round2Res = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {
       method: 'POST',
       headers: authHeaders,
@@ -514,9 +508,114 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
       round: {
         drawId: string;
         version: number;
-        games: Array<{ blackId: string | null; komi: number; handicap: number }>;
+        games: Array<{ id: string; version: number; blackId: string | null; handicap: number }>;
       };
     };
+    const pairedR2 = round2.games.filter((g) => g.blackId !== null);
+    expect(pairedR2.length).toBe(2);
+
+    // Ensure Round 2 exercises BOTH an even game (handicap=0) and a handicap game (handicap=2)
+    let round2Version = round2.version;
+    if (pairedR2[0]!.handicap !== 0) {
+      const resetEvenRes = await fetch(
+        `${baseUrl}/api/tournaments/live-http-cup/games/${pairedR2[0]!.id}`,
+        {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({ handicap: 0, expectedVersion: pairedR2[0]!.version }),
+        },
+      );
+      expect(resetEvenRes.status).toBe(200);
+      pairedR2[0]!.handicap = 0;
+      pairedR2[0]!.version += 1;
+      round2Version += 1;
+    }
+    if (pairedR2[1]!.handicap === 0) {
+      const setHcRes = await fetch(
+        `${baseUrl}/api/tournaments/live-http-cup/games/${pairedR2[1]!.id}`,
+        {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({ handicap: 2, expectedVersion: pairedR2[1]!.version }),
+        },
+      );
+      expect(setHcRes.status).toBe(200);
+      pairedR2[1]!.handicap = 2;
+      pairedR2[1]!.version += 1;
+      round2Version += 1;
+    }
+    expect(pairedR2.some((g) => g.handicap === 0)).toBe(true);
+    expect(pairedR2.some((g) => g.handicap > 0)).toBe(true);
+
+    // Legacy per-game komi PATCH must be rejected with 400 and must NOT bump game or round version
+    const legacyKomiRes = await fetch(
+      `${baseUrl}/api/tournaments/live-http-cup/games/${pairedR2[0]!.id}`,
+      {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ komi: 7 }),
+      },
+    );
+    expect(legacyKomiRes.status).toBe(400);
+
+    // Malformed settings komi PATCH (string or overflow) must be rejected with 400 and preserve valid komi
+    const strKomiRes = await fetch(`${baseUrl}/api/tournaments/live-http-cup`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ config: { handicap: { evenKomi: '0' } } }),
+    });
+    expect(strKomiRes.status).toBe(400);
+    const overflowKomiRes = await fetch(`${baseUrl}/api/tournaments/live-http-cup`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ config: { handicap: { evenKomi: 1e308 } } }),
+    });
+    expect(overflowKomiRes.status).toBe(400);
+
+    // Confirm rejected PATCHes did not alter stored komi or bump game version
+    const stateAfterRejected = (await (
+      await fetch(`${baseUrl}/api/tournaments/live-http-cup`, {
+        headers: { Cookie: cookieHeader },
+      })
+    ).json()) as {
+      tournament: { config: { handicap: { evenKomi: number; handicapKomi: number } } };
+      rounds: Array<{ roundNumber: number; games: Array<{ id: string; version: number }> }>;
+    };
+    expect(stateAfterRejected.tournament.config.handicap.evenKomi).toBe(6.5);
+    expect(stateAfterRejected.tournament.config.handicap.handicapKomi).toBe(0.5);
+    const r2AfterRejected = stateAfterRejected.rounds.find((r) => r.roundNumber === 2)!;
+    expect(r2AfterRejected.games.find((g) => g.id === pairedR2[0]!.id)!.version).toBe(
+      pairedR2[0]!.version,
+    );
+
+    const extractPairedRows = (html: string): string[] => {
+      const markup = html.split('<script>')[0]!;
+      const tbodyMatch = markup.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/);
+      expect(tbodyMatch).not.toBeNull();
+      return Array.from(
+        tbodyMatch![1]!.matchAll(/<tr[^>]*>[\s\S]*?<\/tr>/g),
+        (m) => m[0],
+      ).filter((row) => !row.includes('bye-row'));
+    };
+
+    // With default 6.5 / 0.5 komi, undecided Round 2 pairings must not show Jigo checkboxes
+    const printBeforeKomiChange = (
+      await (
+        await fetch(`${baseUrl}/t/live-http-cup/print/pairings/2`, {
+          headers: { Cookie: cookieHeader },
+        })
+      ).text()
+    ).split('<script>')[0]!;
+    expect(printBeforeKomiChange).toContain('pen-box');
+    expect(printBeforeKomiChange).not.toContain('Jigo');
+
+    // Updating tournament evenKomi to an integer AFTER Round 2 is already paired immediately enables Jigo on even boards only
+    const intKomiPatch = await fetch(`${baseUrl}/api/tournaments/live-http-cup`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ config: { handicap: { evenKomi: 7 } } }),
+    });
+    expect(intKomiPatch.status).toBe(200);
     const printPairingsJigoHtml = await (
       await fetch(`${baseUrl}/t/live-http-cup/print/pairings/2`, {
         headers: { Cookie: cookieHeader },
@@ -525,17 +624,11 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     const printPairingsJigoMarkup = printPairingsJigoHtml.split('<script>')[0]!;
     expect(printPairingsJigoMarkup).toContain('pen-box');
     expect(printPairingsJigoMarkup).toContain('Bye:');
-    // Per-row komi check: only integer-komi undecided rows get a Jigo pen checkbox
-    const tbodyMatch = printPairingsJigoMarkup.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/);
-    expect(tbodyMatch).not.toBeNull();
-    const rowHtmls = Array.from(
-      tbodyMatch![1]!.matchAll(/<tr[^>]*>[\s\S]*?<\/tr>/g),
-      (m) => m[0],
-    ).filter((row) => !row.includes('bye-row'));
-    const pairedR2 = round2.games.filter((g) => g.blackId !== null);
+    // Per-row komi check: only integer-komi undecided rows get a Jigo pen checkbox (evenKomi=7, handicapKomi=0.5)
+    const rowHtmls = extractPairedRows(printPairingsJigoHtml);
     expect(rowHtmls.length).toBe(pairedR2.length);
     for (let i = 0; i < pairedR2.length; i++) {
-      const expectsJigo = Number.isInteger(pairedR2[i]!.komi);
+      const expectsJigo = pairedR2[i]!.handicap === 0;
       if (expectsJigo) {
         expect(rowHtmls[i]).toContain('Jigo');
       } else {
@@ -568,7 +661,7 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     const pubR2Res = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds/2/publish`, {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ expectedDrawId: round2.drawId, expectedVersion: round2.version }),
+      body: JSON.stringify({ expectedDrawId: round2.drawId, expectedVersion: round2Version }),
     });
     expect(pubR2Res.status).toBe(200);
     const pubByeMarkup = (
@@ -592,7 +685,59 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
 
     const pubPrintR2Res = await fetch(`${baseUrl}/p/live-http-cup/print/pairings/2`);
     expect(pubPrintR2Res.status).toBe(200);
-    expect(await pubPrintR2Res.text()).toContain('sheet-qr-footer');
+    const pubPrintR2Html = await pubPrintR2Res.text();
+    expect(pubPrintR2Html).toContain('sheet-qr-footer');
+    // With evenKomi=7 and handicapKomi=0.5 still active, public print must show Jigo only on the even board
+    const pubMixedRows = extractPairedRows(pubPrintR2Html);
+    expect(pubMixedRows.length).toBe(pairedR2.length);
+    for (let i = 0; i < pairedR2.length; i++) {
+      if (pairedR2[i]!.handicap === 0) {
+        expect(pubMixedRows[i]).toContain('Jigo');
+      } else {
+        expect(pubMixedRows[i]).not.toContain('Jigo');
+      }
+    }
+
+    // Changing komi while Round 2 is already published immediately updates public & embedded print sheets
+    const halfKomiPatch = await fetch(`${baseUrl}/api/tournaments/live-http-cup`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ config: { handicap: { evenKomi: 6.5, handicapKomi: 0.5 } } }),
+    });
+    expect(halfKomiPatch.status).toBe(200);
+    const pubPrintR2HalfHtml = await (
+      await fetch(`${baseUrl}/p/live-http-cup/print/pairings/2`)
+    ).text();
+    const pubHalfRows = extractPairedRows(pubPrintR2HalfHtml);
+    expect(pubHalfRows.length).toBe(pairedR2.length);
+    for (const rowHtml of pubHalfRows) {
+      expect(rowHtml).not.toContain('Jigo');
+    }
+
+    const allIntKomiPatch = await fetch(`${baseUrl}/api/tournaments/live-http-cup`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ config: { handicap: { evenKomi: 7, handicapKomi: 0 } } }),
+    });
+    expect(allIntKomiPatch.status).toBe(200);
+    const pubPrintR2IntHtml = await (
+      await fetch(`${baseUrl}/p/live-http-cup/print/pairings/2`)
+    ).text();
+    const pubIntRows = extractPairedRows(pubPrintR2IntHtml);
+    expect(pubIntRows.length).toBe(pairedR2.length);
+    for (const rowHtml of pubIntRows) {
+      expect(rowHtml).toContain('Jigo');
+    }
+
+    // Embedded print sheet on /p/<slug> also reflects the updated integer komi
+    const pubEmbeddedHtml = (
+      await (await fetch(`${baseUrl}/p/live-http-cup`, { headers: { Cookie: 'nigiri_lang=en' } })).text()
+    ).split('<script>')[0]!;
+    const embeddedPrintPart = pubEmbeddedHtml.split(/<div class="print-only\b/)[1] ?? '';
+    expect(extractPairedRows(embeddedPrintPart).length).toBe(pairedR2.length);
+    for (const rowHtml of extractPairedRows(embeddedPrintPart)) {
+      expect(rowHtml).toContain('Jigo');
+    }
 
     // Draft round 3 must not leak on public print route
     const genR3Res = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {

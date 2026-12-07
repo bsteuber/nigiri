@@ -65,7 +65,7 @@ describe('EGD .h9 export', () => {
       },
     ];
     const games: Game[] = [
-      { id: 'g1', round: 1, table: 1, whiteId: '1', blackId: '2', handicap: 0, komi: 6.5, result: 'white' },
+      { id: 'g1', round: 1, table: 1, whiteId: '1', blackId: '2', handicap: 0, result: 'white' },
     ];
 
     const out = exportEgfH9(players, games, config, 1, { dropUnplayed: true });
@@ -112,10 +112,10 @@ describe('EGD .h9 export', () => {
     ];
 
     const games: Game[] = [
-      { id: 'g1', round: 1, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 2, komi: 0.5, result: 'white_by_default' },
-      { id: 'g2', round: 1, table: 2, whiteId: 'p3', blackId: 'p4', handicap: 0, komi: 6.5, result: 'black_by_default' },
-      { id: 'g3', round: 2, table: 1, whiteId: 'p1', blackId: 'p4', handicap: 0, komi: 6.5, result: 'both_lose' },
-      { id: 'g4', round: 2, table: 2, whiteId: 'p2', blackId: 'p3', handicap: 0, komi: 6.5, result: 'both_win' },
+      { id: 'g1', round: 1, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 2, result: 'white_by_default' },
+      { id: 'g2', round: 1, table: 2, whiteId: 'p3', blackId: 'p4', handicap: 0, result: 'black_by_default' },
+      { id: 'g3', round: 2, table: 1, whiteId: 'p1', blackId: 'p4', handicap: 0, result: 'both_lose' },
+      { id: 'g4', round: 2, table: 2, whiteId: 'p2', blackId: 'p3', handicap: 0, result: 'both_win' },
     ];
 
     const out = exportEgfH9(players, games, config, 2);
@@ -189,8 +189,8 @@ describe('OpenGotha XML roundtrip', () => {
       },
     ];
     const games: Game[] = [
-      { id: 'g1', round: 1, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 4, komi: 0.5, result: 'black' },
-      { id: 'b1', round: 1, table: 0, whiteId: 'p3', blackId: null, handicap: 0, komi: 0, result: 'white' },
+      { id: 'g1', round: 1, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 4, result: 'black' },
+      { id: 'b1', round: 1, table: 0, whiteId: 'p3', blackId: null, handicap: 0, result: 'white' },
     ];
 
     const xml = exportOpenGothaXml(players, games, config);

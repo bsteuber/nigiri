@@ -1,4 +1,4 @@
-import { computeHandicap, computeKomi } from './handicap.ts';
+import { computeHandicap } from './handicap.ts';
 import { solveMaxWeightMatching, type WeightedEdge } from './mwpm.ts';
 import { effectiveRank, MIN_RANK } from './rank.ts';
 import {
@@ -966,7 +966,6 @@ export function pairRound(
       whiteId: white.player.id,
       blackId: black.player.id,
       handicap,
-      komi: computeKomi(handicap, config.handicap),
       result: 'unknown',
       drawnUpDown: dudd,
     });
@@ -980,7 +979,6 @@ export function pairRound(
       whiteId: byeEntry.player.id,
       blackId: null,
       handicap: 0,
-      komi: 0,
       result: 'white',
       drawnUpDown: 0,
     });

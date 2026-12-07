@@ -1,8 +1,9 @@
+import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { exportEgfH9 } from '../src/engine/formats/egf.ts';
 import { exportOpenGothaXml } from '../src/engine/formats/opengotha.ts';
 import { createInvite, redeemInviteNewUser } from '../src/server/auth.ts';
-import { openDatabase } from '../src/server/db.ts';
+import { getMeta, migrateDatabase, openDatabase } from '../src/server/db.ts';
 import { replaceEgdPlayers } from '../src/server/egd.ts';
 import { getPublicTournamentState } from '../src/server/public.ts';
 import {
@@ -176,7 +177,6 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
         expect(editedB1.result).toBe('black'); // winner preserved!
         expect(Number(editedB1.drawnUpDown)).toBe(origDudd === 0 ? 0 : -origDudd);
         expect(editedB1.handicap).toBe(2);
-        expect(editedB1.komi).toBe(0.5);
         expect(editedB1.locked).toBe(true);
 
         // Re-pair unlocked preserves locked board 1
@@ -450,6 +450,87 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
       } finally {
         unsub();
       }
+    } finally {
+      db.close();
+    }
+  });
+
+  test('migrates legacy v2 games.komi column cleanly and preserves existing games', async () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec('PRAGMA foreign_keys = ON;');
+      migrateDatabase(db);
+      // Simulate a legacy v2 database that still has a per-game `komi` column
+      db.exec('ALTER TABLE games ADD COLUMN komi REAL NOT NULL DEFAULT 6.5');
+      db.query("UPDATE meta SET value = '2' WHERE key = 'schema_version'").run();
+
+      const inv = createInvite(db, { kind: 'admin' });
+      const { user: td } = await redeemInviteNewUser(db, inv.token, {
+        email: 'migrate-td@nigiri.test',
+        name: 'Migrate TD',
+        password: 'strong-password-123',
+      });
+      const tournament = createTournament(db, td, {
+        name: 'Legacy Komi Cup',
+        slug: 'legacy-komi-cup',
+      });
+      const p1 = addPlayer(db, tournament, td, {
+        lastName: 'Alpha',
+        firstName: 'A',
+        rank: 0,
+        status: 'final',
+      });
+      const p2 = addPlayer(db, tournament, td, {
+        lastName: 'Beta',
+        firstName: 'B',
+        rank: 0,
+        status: 'final',
+      });
+      const now = new Date().toISOString();
+      db.query(
+        `INSERT INTO rounds (tournament_id, round_number, draw_id, version, status, warnings_json, stats_json, published_at, created_at, updated_at)
+         VALUES (?, 1, 'drw_1', 1, 'published', '[]', NULL, ?, ?, ?)`,
+      ).run(tournament.id, now, now, now);
+      db.query(
+        `INSERT INTO games (id, tournament_id, round_number, table_number, white_id, black_id, handicap, komi, result, drawn_up_down, locked, version, updated_at)
+         VALUES ('gm_legacy', ?, 1, 1, ?, ?, 0, 0.5, 'white', 0, 0, 1, ?)`,
+      ).run(tournament.id, p1.id, p2.id, now);
+
+      // Also simulate a legacy saved config_json with string evenKomi and missing handicapKomi
+      const rawCfgRow = db
+        .query<{ config_json: string }, [string]>('SELECT config_json FROM tournaments WHERE id = ?')
+        .get(tournament.id)!;
+      const legacyCfg = JSON.parse(rawCfgRow.config_json);
+      legacyCfg.handicap = { ...legacyCfg.handicap, evenKomi: '0' };
+      delete legacyCfg.handicap.handicapKomi;
+      db.query('UPDATE tournaments SET config_json = ? WHERE id = ?').run(
+        JSON.stringify(legacyCfg),
+        tournament.id,
+      );
+
+      migrateDatabase(db);
+
+      const gameCols = db
+        .query<{ name: string }, []>('PRAGMA table_info(games)')
+        .all()
+        .map((c) => c.name);
+      expect(gameCols).not.toContain('komi');
+      expect(getMeta(db, 'schema_version')).toBe('3');
+
+      const loadedTournament = getTournamentById(db, tournament.id)!;
+      expect(loadedTournament.config.handicap.evenKomi).toBe(0);
+      expect(loadedTournament.config.handicap.handicapKomi).toBe(0.5);
+
+      const pub = getPublicTournamentState(db, 'legacy-komi-cup')!;
+      expect(pub.evenKomi).toBe(0);
+      expect(pub.handicapKomi).toBe(0.5);
+
+      const rounds = listRoundsWithGames(db, tournament.id);
+      expect(rounds).toHaveLength(1);
+      expect(rounds[0]!.games).toHaveLength(1);
+      expect(rounds[0]!.games[0]!.id).toBe('gm_legacy');
+      expect(rounds[0]!.games[0]!.result).toBe('white');
+      expect('komi' in rounds[0]!.games[0]!).toBe(false);
     } finally {
       db.close();
     }

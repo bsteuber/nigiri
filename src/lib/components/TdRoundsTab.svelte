@@ -628,7 +628,7 @@
               <span class="th-stone"><GoStone color="black" size="sm" /> {t('black', lang)}</span>
             </th>
             <th class="col-hc">
-              {activeRound.status === 'draft' ? `${t('handicap', lang)} / ${t('komi', lang)}` : t('handicap', lang)}
+              {t('handicap', lang)}
             </th>
             <th class="col-res">{t('result', lang)}</th>
             {#if activeRound.status === 'draft'}
@@ -713,30 +713,18 @@
                 {#if isBye}
                   {''}
                 {:else if activeRound.status === 'draft'}
-                  <div class="hc-edit">
-                    <select
-                      class="mini-select mono"
-                      value={game.handicap}
-                      onchange={(e) =>
-                        patchDraftGame(game, {
-                          handicap: Number((e.currentTarget as HTMLSelectElement).value),
-                        })}
-                    >
-                      {#each [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as h}
-                        <option value={h}>{h === 0 ? '—' : `H${h}`}</option>
-                      {/each}
-                    </select>
-                    <input
-                      class="mini-komi mono"
-                      type="number"
-                      step="0.5"
-                      value={game.komi}
-                      onchange={(e) =>
-                        patchDraftGame(game, {
-                          komi: Number((e.currentTarget as HTMLInputElement).value),
-                        })}
-                    />
-                  </div>
+                  <select
+                    class="mini-select mono"
+                    value={game.handicap}
+                    onchange={(e) =>
+                      patchDraftGame(game, {
+                        handicap: Number((e.currentTarget as HTMLSelectElement).value),
+                      })}
+                  >
+                    {#each [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as h}
+                      <option value={h}>{h === 0 ? '—' : `H${h}`}</option>
+                    {/each}
+                  </select>
                 {:else if game.handicap > 0}
                   H{game.handicap}
                 {/if}
@@ -1030,23 +1018,11 @@
     font-size: 13px;
   }
 
-  .hc-edit {
-    display: inline-flex;
-    gap: 4px;
-    align-items: center;
-  }
   .mini-select {
     padding: 3px 5px;
     border: 1px solid var(--border-strong);
     border-radius: 5px;
     background: var(--surface);
-    font-size: 12.5px;
-  }
-  .mini-komi {
-    width: 52px;
-    padding: 3px 5px;
-    border: 1px solid var(--border-strong);
-    border-radius: 5px;
     font-size: 12.5px;
   }
 

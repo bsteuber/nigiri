@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { computeKomi } from '../../engine/handicap.ts';
   import { formatRank } from '../../engine/rank.ts';
   import type { Game } from '../../engine/types.ts';
   import { formatDateRange } from '$lib/format.ts';
@@ -21,6 +22,8 @@
     totalRounds,
     roundNumber,
     isDraft = false,
+    evenKomi,
+    handicapKomi,
     games,
     players,
     lang,
@@ -34,6 +37,8 @@
     totalRounds: number;
     roundNumber: number;
     isDraft?: boolean;
+    evenKomi: number;
+    handicapKomi: number;
     games: Game[];
     players: PrintablePlayer[];
     lang: Lang;
@@ -54,9 +59,13 @@
   const pairedGames = $derived(games.filter((g) => g.blackId !== null));
   const byeGames = $derived(games.filter((g) => g.blackId === null));
 
+  function isIntegerKomiGame(g: Game): boolean {
+    return Number.isInteger(computeKomi(g.handicap, { evenKomi, handicapKomi }));
+  }
+
   const hasUndecidedGames = $derived(pairedGames.some((g) => g.result === 'unknown'));
   const hasUndecidedIntegerKomi = $derived(
-    pairedGames.some((g) => g.result === 'unknown' && Number.isInteger(g.komi)),
+    pairedGames.some((g) => g.result === 'unknown' && isIntegerKomiGame(g)),
   );
   const showResultCol = $derived(
     hasUndecidedGames || pairedGames.some((g) => printNote(g) !== ''),
@@ -204,7 +213,7 @@
                 <span class="pen-boxes">
                   <span class="pen-opt"><span class="pen-box"></span> W</span>
                   <span class="pen-opt"><span class="pen-box"></span> {lang === 'de' ? 'S' : 'B'}</span>
-                  {#if Number.isInteger(g.komi)}
+                  {#if isIntegerKomiGame(g)}
                     <span class="pen-opt"><span class="pen-box"></span> Jigo</span>
                   {/if}
                 </span>

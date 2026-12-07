@@ -60,7 +60,7 @@ describe('MacMahon scoring, ScoreX, SOS, and EGFDC', () => {
 
     const games: Game[] = [
       // Round 1: p1 beats p2; p3 misses round 1
-      { id: 'g1', round: 1, table: 1, whiteId: '1', blackId: '2', handicap: 0, komi: 6.5, result: 'white' },
+      { id: 'g1', round: 1, table: 1, whiteId: '1', blackId: '2', handicap: 0, result: 'white' },
     ];
     const standings = computeStandings([p1, p2, p3], games, config, 1);
     const s3 = standings.find((s) => s.player.id === '3')!;
@@ -80,17 +80,17 @@ describe('MacMahon scoring, ScoreX, SOS, and EGFDC', () => {
 
     const games: Game[] = [
       // R1: A (W) vs B (B) with H=3, A wins
-      { id: 'g1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 3, komi: 0.5, result: 'white' },
+      { id: 'g1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 3, result: 'white' },
       // R1: C vs D even, C wins
-      { id: 'g2', round: 1, table: 2, whiteId: 'C', blackId: 'D', handicap: 0, komi: 6.5, result: 'white' },
+      { id: 'g2', round: 1, table: 2, whiteId: 'C', blackId: 'D', handicap: 0, result: 'white' },
       // R2: A vs C even, A wins
-      { id: 'g3', round: 2, table: 1, whiteId: 'A', blackId: 'C', handicap: 0, komi: 6.5, result: 'white' },
+      { id: 'g3', round: 2, table: 1, whiteId: 'A', blackId: 'C', handicap: 0, result: 'white' },
       // R2: B vs D even, D wins
-      { id: 'g4', round: 2, table: 2, whiteId: 'D', blackId: 'B', handicap: 0, komi: 6.5, result: 'white' },
+      { id: 'g4', round: 2, table: 2, whiteId: 'D', blackId: 'B', handicap: 0, result: 'white' },
       // R3: A vs D even, A wins
-      { id: 'g5', round: 3, table: 1, whiteId: 'A', blackId: 'D', handicap: 0, komi: 6.5, result: 'white' },
+      { id: 'g5', round: 3, table: 1, whiteId: 'A', blackId: 'D', handicap: 0, result: 'white' },
       // R3: C vs B even, C wins
-      { id: 'g6', round: 3, table: 2, whiteId: 'C', blackId: 'B', handicap: 0, komi: 6.5, result: 'white' },
+      { id: 'g6', round: 3, table: 2, whiteId: 'C', blackId: 'B', handicap: 0, result: 'white' },
     ];
 
     const standings = computeStandings([a, b, c, d], games, config, 3);
@@ -129,13 +129,13 @@ describe('MacMahon scoring, ScoreX, SOS, and EGFDC', () => {
     ];
 
     const games: Game[] = [
-      { id: '1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '2', round: 1, table: 2, whiteId: 'C', blackId: 'D', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '3', round: 2, table: 1, whiteId: 'A', blackId: 'C', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '4', round: 2, table: 2, whiteId: 'B', blackId: 'D', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '5', round: 3, table: 1, whiteId: 'B', blackId: 'C', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '6', round: 3, table: 2, whiteId: 'D', blackId: 'A', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '7', round: 4, table: 1, whiteId: 'C', blackId: 'E', handicap: 0, komi: 6.5, result: 'white' },
+      { id: '1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 0, result: 'white' },
+      { id: '2', round: 1, table: 2, whiteId: 'C', blackId: 'D', handicap: 0, result: 'white' },
+      { id: '3', round: 2, table: 1, whiteId: 'A', blackId: 'C', handicap: 0, result: 'white' },
+      { id: '4', round: 2, table: 2, whiteId: 'B', blackId: 'D', handicap: 0, result: 'white' },
+      { id: '5', round: 3, table: 1, whiteId: 'B', blackId: 'C', handicap: 0, result: 'white' },
+      { id: '6', round: 3, table: 2, whiteId: 'D', blackId: 'A', handicap: 0, result: 'white' },
+      { id: '7', round: 4, table: 1, whiteId: 'C', blackId: 'E', handicap: 0, result: 'white' },
     ];
 
     const standings = computeStandings(players, games, config, 4);
@@ -145,13 +145,13 @@ describe('MacMahon scoring, ScoreX, SOS, and EGFDC', () => {
     // Case 2: Incomplete internal games in tied group -> EGFDC MUST NOT apply!
     // Remove B vs C game, give B a win vs E instead: now A played 2 internal games, B & C played 1 each.
     const incompleteGames: Game[] = [
-      { id: '1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '2', round: 1, table: 2, whiteId: 'C', blackId: 'D', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '3', round: 2, table: 1, whiteId: 'A', blackId: 'C', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '4', round: 2, table: 2, whiteId: 'B', blackId: 'D', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '5', round: 3, table: 1, whiteId: 'B', blackId: 'E', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '6', round: 3, table: 2, whiteId: 'D', blackId: 'A', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '7', round: 4, table: 1, whiteId: 'C', blackId: 'E', handicap: 0, komi: 6.5, result: 'white' },
+      { id: '1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 0, result: 'white' },
+      { id: '2', round: 1, table: 2, whiteId: 'C', blackId: 'D', handicap: 0, result: 'white' },
+      { id: '3', round: 2, table: 1, whiteId: 'A', blackId: 'C', handicap: 0, result: 'white' },
+      { id: '4', round: 2, table: 2, whiteId: 'B', blackId: 'D', handicap: 0, result: 'white' },
+      { id: '5', round: 3, table: 1, whiteId: 'B', blackId: 'E', handicap: 0, result: 'white' },
+      { id: '6', round: 3, table: 2, whiteId: 'D', blackId: 'A', handicap: 0, result: 'white' },
+      { id: '7', round: 4, table: 1, whiteId: 'C', blackId: 'E', handicap: 0, result: 'white' },
     ];
     const standings2 = computeStandings(players, incompleteGames, config, 4);
     // EGFDC skipped because internal game counts differ (2, 1, 1) -> falls through to RATING: C > B > A
@@ -187,24 +187,24 @@ describe('MacMahon scoring, ScoreX, SOS, and EGFDC', () => {
 
     const games: Game[] = [
       // R1
-      { id: 'r1-1', round: 1, table: 1, whiteId: '8', blackId: '1', handicap: 0, komi: 6.5, result: 'black' },
-      { id: 'r1-2', round: 1, table: 2, whiteId: '4', blackId: '2', handicap: 0, komi: 6.5, result: 'black' },
-      { id: 'r1-3', round: 1, table: 3, whiteId: '3', blackId: '5', handicap: 0, komi: 6.5, result: 'white' },
-      { id: 'r1-4', round: 1, table: 4, whiteId: '6', blackId: '10', handicap: 0, komi: 6.5, result: 'white' },
-      { id: 'r1-5', round: 1, table: 5, whiteId: '12', blackId: '7', handicap: 0, komi: 6.5, result: 'black' },
+      { id: 'r1-1', round: 1, table: 1, whiteId: '8', blackId: '1', handicap: 0, result: 'black' },
+      { id: 'r1-2', round: 1, table: 2, whiteId: '4', blackId: '2', handicap: 0, result: 'black' },
+      { id: 'r1-3', round: 1, table: 3, whiteId: '3', blackId: '5', handicap: 0, result: 'white' },
+      { id: 'r1-4', round: 1, table: 4, whiteId: '6', blackId: '10', handicap: 0, result: 'white' },
+      { id: 'r1-5', round: 1, table: 5, whiteId: '12', blackId: '7', handicap: 0, result: 'black' },
       // R2 (9 joins, 11 joins)
-      { id: 'r2-1', round: 2, table: 1, whiteId: '2', blackId: '1', handicap: 0, komi: 6.5, result: 'black' },
-      { id: 'r2-2', round: 2, table: 2, whiteId: '7', blackId: '3', handicap: 0, komi: 6.5, result: 'black' },
-      { id: 'r2-3', round: 2, table: 3, whiteId: '5', blackId: '4', handicap: 0, komi: 6.5, result: 'black' },
-      { id: 'r2-4', round: 2, table: 4, whiteId: '8', blackId: '6', handicap: 0, komi: 6.5, result: 'black' },
-      { id: 'r2-5', round: 2, table: 5, whiteId: '9', blackId: '11', handicap: 0, komi: 6.5, result: 'white' },
-      { id: 'r2-6', round: 2, table: 6, whiteId: '10', blackId: '12', handicap: 0, komi: 6.5, result: 'white' },
+      { id: 'r2-1', round: 2, table: 1, whiteId: '2', blackId: '1', handicap: 0, result: 'black' },
+      { id: 'r2-2', round: 2, table: 2, whiteId: '7', blackId: '3', handicap: 0, result: 'black' },
+      { id: 'r2-3', round: 2, table: 3, whiteId: '5', blackId: '4', handicap: 0, result: 'black' },
+      { id: 'r2-4', round: 2, table: 4, whiteId: '8', blackId: '6', handicap: 0, result: 'black' },
+      { id: 'r2-5', round: 2, table: 5, whiteId: '9', blackId: '11', handicap: 0, result: 'white' },
+      { id: 'r2-6', round: 2, table: 6, whiteId: '10', blackId: '12', handicap: 0, result: 'white' },
       // R3 (11 skips)
-      { id: 'r3-1', round: 3, table: 1, whiteId: '1', blackId: '3', handicap: 0, komi: 6.5, result: 'white' },
-      { id: 'r3-2', round: 3, table: 2, whiteId: '9', blackId: '2', handicap: 0, komi: 6.5, result: 'black' },
-      { id: 'r3-3', round: 3, table: 3, whiteId: '6', blackId: '4', handicap: 0, komi: 6.5, result: 'black' },
-      { id: 'r3-4', round: 3, table: 4, whiteId: '5', blackId: '8', handicap: 0, komi: 6.5, result: 'white' },
-      { id: 'r3-5', round: 3, table: 5, whiteId: '7', blackId: '10', handicap: 0, komi: 6.5, result: 'white' },
+      { id: 'r3-1', round: 3, table: 1, whiteId: '1', blackId: '3', handicap: 0, result: 'white' },
+      { id: 'r3-2', round: 3, table: 2, whiteId: '9', blackId: '2', handicap: 0, result: 'black' },
+      { id: 'r3-3', round: 3, table: 3, whiteId: '6', blackId: '4', handicap: 0, result: 'black' },
+      { id: 'r3-4', round: 3, table: 4, whiteId: '5', blackId: '8', handicap: 0, result: 'white' },
+      { id: 'r3-5', round: 3, table: 5, whiteId: '7', blackId: '10', handicap: 0, result: 'white' },
     ];
 
     const standings = computeStandings(players, games, config, 3);
@@ -240,14 +240,14 @@ describe('MacMahon scoring, ScoreX, SOS, and EGFDC', () => {
     ];
     const games: Game[] = [
       // Internal games among {A, B, C, D}: each plays exactly 1 internal game
-      { id: '1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 0, komi: 6.5, result: 'jigo' },
-      { id: '2', round: 1, table: 2, whiteId: 'C', blackId: 'D', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '3', round: 1, table: 3, whiteId: 'E', blackId: 'F', handicap: 0, komi: 6.5, result: 'white' },
+      { id: '1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 0, result: 'jigo' },
+      { id: '2', round: 1, table: 2, whiteId: 'C', blackId: 'D', handicap: 0, result: 'white' },
+      { id: '3', round: 1, table: 3, whiteId: 'E', blackId: 'F', handicap: 0, result: 'white' },
       // External games to equalize NBW of {A, B, C, D} at 1.0 each
-      { id: '4', round: 2, table: 1, whiteId: 'A', blackId: 'E', handicap: 0, komi: 6.5, result: 'jigo' },
-      { id: '5', round: 2, table: 2, whiteId: 'B', blackId: 'F', handicap: 0, komi: 6.5, result: 'jigo' },
-      { id: '6', round: 2, table: 3, whiteId: 'D', blackId: 'E', handicap: 0, komi: 6.5, result: 'white' },
-      { id: '7', round: 2, table: 4, whiteId: 'C', blackId: 'F', handicap: 0, komi: 6.5, result: 'black' },
+      { id: '4', round: 2, table: 1, whiteId: 'A', blackId: 'E', handicap: 0, result: 'jigo' },
+      { id: '5', round: 2, table: 2, whiteId: 'B', blackId: 'F', handicap: 0, result: 'jigo' },
+      { id: '6', round: 2, table: 3, whiteId: 'D', blackId: 'E', handicap: 0, result: 'white' },
+      { id: '7', round: 2, table: 4, whiteId: 'C', blackId: 'F', handicap: 0, result: 'black' },
     ];
     const standings = computeStandings(players, games, config, 2);
     const sC = standings.find((s) => s.player.id === 'C')!;
@@ -270,8 +270,8 @@ describe('MacMahon scoring, ScoreX, SOS, and EGFDC', () => {
     const d = makePlayer('D', '2k'); // base 28 (misses R1)
 
     const games: Game[] = [
-      { id: 'g1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 0, komi: 6.5, result: 'jigo' },
-      { id: 'b1', round: 1, table: 0, whiteId: 'C', blackId: null, handicap: 0, komi: 0, result: 'white' },
+      { id: 'g1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 0, result: 'jigo' },
+      { id: 'b1', round: 1, table: 0, whiteId: 'C', blackId: null, handicap: 0, result: 'white' },
     ];
     const standings = computeStandings([a, b, c, d], games, config, 1);
     const sA = standings.find((s) => s.player.id === 'A')!;

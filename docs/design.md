@@ -22,7 +22,7 @@ Core entities:
 - `tournament_directors` (tournament ↔ user co-TD access)
 - `players` (`preliminary` | `final`, EGD PIN, rank, GoR, club, country, `mm_adjust`, `supergroup`, `participating_rounds` bitmask/array, `previous_order`)
 - `rounds` (`draft` | `published`, `published_at`)
-- `games` (round, table, white, black, handicap, komi, result, `drawn_up_down`, `locked`, version/updated_at for optimistic concurrency)
+- `games` (round, table, white, black, handicap, result, `drawn_up_down`, `locked`, version/updated_at for optimistic concurrency)
 - `pair_constraints` (`forbidden` | `unwanted` player pairs)
 - `audit_log` (round undo & TD edits)
 - `egd_players` (local SQLite mirror of the European Go Database, refreshed lazily at most once per 24h when a TD opens the desk)

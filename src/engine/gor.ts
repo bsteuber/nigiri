@@ -1,6 +1,8 @@
+import { computeKomi } from './handicap.ts';
 import type {
   EgfClass,
   Game,
+  HandicapConfig,
   Player,
   PlayerGorImpact,
   TimeSystem,
@@ -141,6 +143,7 @@ export function computeGameGorDelta(
   playerRating: number,
   opponentRating: number,
   egfClass: EgfClass,
+  komi: number,
 ): GameGorDelta {
   const weight = egfClassWeight(egfClass);
   if (weight <= 0) return { rated: false, delta: 0 };
@@ -171,7 +174,7 @@ export function computeGameGorDelta(
     opponentRating,
     isWhite ? 'white' : 'black',
     game.handicap,
-    game.komi,
+    komi,
   );
   const delta = weight * (egfCon(playerRating) * (actualScore - expectedScore) + egfBonus(playerRating));
   return { rated: true, delta, expectedScore };
@@ -184,7 +187,9 @@ export function computeGameGorDelta(
 export function computeTournamentGorImpact(
   players: ReadonlyArray<Pick<Player, 'id' | 'rating'>>,
   games: ReadonlyArray<Game>,
-  config: Pick<TournamentConfig, 'timeSystem' | 'online'>,
+  config: Pick<TournamentConfig, 'timeSystem' | 'online'> & {
+    handicap: Pick<HandicapConfig, 'evenKomi' | 'handicapKomi'>;
+  },
   throughRound?: number,
 ): Map<string, PlayerGorImpact | null> {
   const egfClass = computeEgfClass(config.timeSystem, config.online);
@@ -207,13 +212,14 @@ export function computeTournamentGorImpact(
       const bRating = ratingById.get(g.blackId);
       if (wRating === undefined || bRating === undefined) continue;
 
-      const wd = computeGameGorDelta(g, g.whiteId, wRating, bRating, egfClass);
+      const komi = computeKomi(g.handicap, config.handicap);
+      const wd = computeGameGorDelta(g, g.whiteId, wRating, bRating, egfClass, komi);
       if (wd.rated) {
         deltaById.set(g.whiteId, (deltaById.get(g.whiteId) ?? 0) + wd.delta);
         countById.set(g.whiteId, (countById.get(g.whiteId) ?? 0) + 1);
       }
 
-      const bd = computeGameGorDelta(g, g.blackId, bRating, wRating, egfClass);
+      const bd = computeGameGorDelta(g, g.blackId, bRating, wRating, egfClass, komi);
       if (bd.rated) {
         deltaById.set(g.blackId, (deltaById.get(g.blackId) ?? 0) + bd.delta);
         countById.set(g.blackId, (countById.get(g.blackId) ?? 0) + 1);

@@ -55,6 +55,8 @@
   totalRounds={data.tournament.config.totalRounds}
   roundNumber={data.round.roundNumber}
   isDraft={data.round.status === 'draft'}
+  evenKomi={data.tournament.config.handicap.evenKomi}
+  handicapKomi={data.tournament.config.handicap.handicapKomi}
   games={data.round.games}
   players={data.players}
   {lang}

@@ -54,6 +54,9 @@ export function computeHandicap(
   return Math.max(0, Math.min(config.ceiling, reduced));
 }
 
-export function computeKomi(handicap: number, config: HandicapConfig): number {
+export function computeKomi(
+  handicap: number,
+  config: Pick<HandicapConfig, 'evenKomi' | 'handicapKomi'>,
+): number {
   return handicap > 0 ? config.handicapKomi : config.evenKomi;
 }

@@ -122,13 +122,57 @@ interface RawTournamentDb {
   updated_at: string;
 }
 
+const MAX_ABS_KOMI = 100;
+
+function parseStoredKomi(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || Math.abs(raw) > MAX_ABS_KOMI) return null;
+    const rounded = Math.round(raw * 2) / 2 + 0;
+    return Number.isFinite(rounded) ? rounded : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || Math.abs(n) > MAX_ABS_KOMI) return null;
+    const rounded = Math.round(n * 2) / 2 + 0;
+    return Number.isFinite(rounded) ? rounded : null;
+  }
+  return null;
+}
+
+function validateKomiInput(raw: unknown, fieldName: string): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || Math.abs(raw) > MAX_ABS_KOMI) {
+    throw new ServiceError(
+      400,
+      'invalid_komi',
+      `${fieldName} must be a finite number between -${MAX_ABS_KOMI} and ${MAX_ABS_KOMI}`,
+    );
+  }
+  const rounded = Math.round(raw * 2) / 2 + 0;
+  if (!Number.isFinite(rounded)) {
+    throw new ServiceError(400, 'invalid_komi', `${fieldName} must be a finite number`);
+  }
+  return rounded;
+}
+
 function mapTournamentRow(row: RawTournamentDb): TournamentRow {
+  const rawConfig = JSON.parse(row.config_json) as TournamentConfig;
+  const rawHandicap = rawConfig.handicap ?? ({} as TournamentConfig['handicap']);
+  const config: TournamentConfig = {
+    ...rawConfig,
+    handicap: {
+      ...rawHandicap,
+      evenKomi: parseStoredKomi(rawHandicap.evenKomi) ?? 6.5,
+      handicapKomi: parseStoredKomi(rawHandicap.handicapKomi) ?? 0.5,
+    },
+  };
   return {
     id: row.id,
     slug: row.slug,
     name: row.name,
     preset: parsePreset(row.preset),
-    config: JSON.parse(row.config_json) as TournamentConfig,
+    config,
     publishedRound: row.published_round,
     publicUpdatedAt: row.public_updated_at || row.created_at,
     createdBy: row.created_by,
@@ -187,7 +231,6 @@ interface RawGameDb {
   white_id: string;
   black_id: string | null;
   handicap: number;
-  komi: number;
   result: GameResult;
   drawn_up_down: number;
   locked: number;
@@ -203,7 +246,6 @@ export function mapGameRow(row: RawGameDb): StoredGame {
     whiteId: row.white_id,
     blackId: row.black_id,
     handicap: row.handicap,
-    komi: row.komi,
     result: row.result,
     drawnUpDown: (row.drawn_up_down === 1 ? 1 : row.drawn_up_down === -1 ? -1 : 0) as -1 | 0 | 1,
     locked: row.locked === 1,
@@ -338,6 +380,8 @@ function sanitizeConfig(config: TournamentConfig): TournamentConfig {
     MIN_RANK,
     Math.min(MAX_RANK, Math.round(config.handicap.rankThreshold)),
   );
+  const evenKomi = validateKomiInput(config.handicap.evenKomi, 'evenKomi');
+  const handicapKomi = validateKomiInput(config.handicap.handicapKomi, 'handicapKomi');
   const critErr = validatePlacementCriteria(config.placementCriteria);
   if (critErr) {
     throw new ServiceError(400, 'invalid_criteria', critErr);
@@ -369,6 +413,8 @@ function sanitizeConfig(config: TournamentConfig): TournamentConfig {
       ceiling,
       correction,
       rankThreshold,
+      evenKomi,
+      handicapKomi,
     },
   };
 }
@@ -1260,8 +1306,8 @@ export function importXmlIntoTournament(
     );
     const gStmt = db.prepare(
       `INSERT INTO games
-        (id, tournament_id, round_number, table_number, white_id, black_id, handicap, komi, result, drawn_up_down, locked, version, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?)`,
+        (id, tournament_id, round_number, table_number, white_id, black_id, handicap, result, drawn_up_down, locked, version, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?)`,
     );
 
     // By default ALL imported rounds land in 'draft' so TD must explicitly review & publish.
@@ -1312,7 +1358,6 @@ export function importXmlIntoTournament(
           wId,
           bId ?? null,
           g.handicap,
-          g.komi,
           g.result,
           now,
         );

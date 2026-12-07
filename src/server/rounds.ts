@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { computeHandicap, computeKomi } from '../engine/handicap.ts';
+import { computeHandicap } from '../engine/handicap.ts';
 import { resolveEffectiveConfig } from '../engine/macmahon.ts';
 import { pairRound } from '../engine/pairer.ts';
 import { computeHistory } from '../engine/scoring.ts';
@@ -118,7 +118,6 @@ function getGame(db: Database, tournamentId: string, gameId: string): StoredGame
         white_id: string;
         black_id: string | null;
         handicap: number;
-        komi: number;
         result: GameResult;
         drawn_up_down: number;
         locked: number;
@@ -234,8 +233,8 @@ export function generateDraftRound(
 
     const gStmt = db.prepare(
       `INSERT INTO games
-        (id, tournament_id, round_number, table_number, white_id, black_id, handicap, komi, result, drawn_up_down, locked, version, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+        (id, tournament_id, round_number, table_number, white_id, black_id, handicap, result, drawn_up_down, locked, version, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
     );
 
     for (const g of result.games) {
@@ -251,7 +250,6 @@ export function generateDraftRound(
         g.whiteId,
         g.blackId,
         g.handicap,
-        g.komi,
         g.result,
         g.drawnUpDown ?? 0,
         lockManualBye,
@@ -542,8 +540,8 @@ export function repairUnlockedGames(
 
     const gStmt = db.prepare(
       `INSERT INTO games
-        (id, tournament_id, round_number, table_number, white_id, black_id, handicap, komi, result, drawn_up_down, locked, version, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+        (id, tournament_id, round_number, table_number, white_id, black_id, handicap, result, drawn_up_down, locked, version, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
     );
 
     for (const g of result.games) {
@@ -561,7 +559,6 @@ export function repairUnlockedGames(
         g.whiteId,
         g.blackId,
         g.handicap,
-        g.komi,
         g.result,
         g.drawnUpDown ?? 0,
         lockManualBye,
@@ -594,7 +591,7 @@ export function repairUnlockedGames(
 /**
  * Swap two players across tables (or with the bye, or flip colors in one table) in a DRAFT round.
  * Same-game color flips invert color-dependent results and draw-up/down sign.
- * Cross-table swaps reject games with existing results unless `clearResults: true`, and recompute handicap, komi, and draw-up/down.
+ * Cross-table swaps reject games with existing results unless `clearResults: true`, and recompute handicap and draw-up/down.
  */
 export function swapDraftPlayers(
   db: Database,
@@ -686,7 +683,6 @@ export function swapDraftPlayers(
           whiteId: wId,
           blackId: null as string | null,
           handicap: 0,
-          komi: 0,
           drawnUpDown: 0 as -1 | 0 | 1,
           result: 'white' as GameResult,
         };
@@ -699,7 +695,6 @@ export function swapDraftPlayers(
           whiteId: wId,
           blackId: bId,
           handicap: 0,
-          komi: cfg.handicap.evenKomi,
           drawnUpDown: 0 as -1 | 0 | 1,
           result: 'unknown' as GameResult,
         };
@@ -746,7 +741,6 @@ export function swapDraftPlayers(
         whiteId: finalW,
         blackId: finalB,
         handicap,
-        komi: computeKomi(handicap, cfg.handicap),
         drawnUpDown,
         result: 'unknown' as GameResult,
       };
@@ -756,13 +750,12 @@ export function swapDraftPlayers(
     const updB = recalcPair(nextBWhite, nextBBlack);
 
     db.query(
-      `UPDATE games SET white_id = ?, black_id = ?, handicap = ?, komi = ?, result = ?, drawn_up_down = ?, version = version + 1, updated_at = ?
+      `UPDATE games SET white_id = ?, black_id = ?, handicap = ?, result = ?, drawn_up_down = ?, version = version + 1, updated_at = ?
        WHERE tournament_id = ? AND id = ?`,
     ).run(
       updA.whiteId,
       updA.blackId,
       updA.handicap,
-      updA.komi,
       updA.result,
       updA.drawnUpDown,
       now,
@@ -771,13 +764,12 @@ export function swapDraftPlayers(
     );
 
     db.query(
-      `UPDATE games SET white_id = ?, black_id = ?, handicap = ?, komi = ?, result = ?, drawn_up_down = ?, version = version + 1, updated_at = ?
+      `UPDATE games SET white_id = ?, black_id = ?, handicap = ?, result = ?, drawn_up_down = ?, version = version + 1, updated_at = ?
        WHERE tournament_id = ? AND id = ?`,
     ).run(
       updB.whiteId,
       updB.blackId,
       updB.handicap,
-      updB.komi,
       updB.result,
       updB.drawnUpDown,
       now,
@@ -807,13 +799,12 @@ export interface UpdateGamePatch {
   expectedVersion?: number;
   locked?: boolean;
   handicap?: number;
-  komi?: number;
   swapColors?: boolean;
 }
 
 /**
  * Update a game's result (with optimistic version conflict detection) or draft manual overrides
- * (lock/unlock, handicap, komi, swapColors).
+ * (lock/unlock, handicap, swapColors).
  * Broadcasts to public SSE and bumps `public_updated_at` ONLY when a PUBLISHED game's result changes.
  */
 export function updateGame(
@@ -849,14 +840,13 @@ export function updateGame(
   const isStructuralEdit =
     patch.locked !== undefined ||
     patch.handicap !== undefined ||
-    patch.komi !== undefined ||
     patch.swapColors === true;
 
   if (isStructuralEdit && roundRow.status !== 'draft') {
     throw new ServiceError(
       400,
       'round_published',
-      'Lock, handicap, komi, and color overrides are only editable while the round is in draft',
+      'Lock, handicap, and color overrides are only editable while the round is in draft',
     );
   }
 
@@ -887,13 +877,6 @@ export function updateGame(
       ? Math.max(0, Math.min(9, Math.round(patch.handicap)))
       : existing.handicap;
 
-  let komi = existing.komi;
-  if (patch.komi !== undefined && Number.isFinite(patch.komi)) {
-    komi = Math.round(patch.komi * 2) / 2;
-  } else if (patch.handicap !== undefined) {
-    komi = computeKomi(handicap, tournament.config.handicap);
-  }
-
   const locked = patch.locked !== undefined ? (patch.locked ? 1 : 0) : existing.locked ? 1 : 0;
   const now = nowIso();
 
@@ -901,7 +884,7 @@ export function updateGame(
     const res = db
       .query(
         `UPDATE games
-         SET white_id = ?, black_id = ?, handicap = ?, komi = ?, result = ?, drawn_up_down = ?, locked = ?,
+         SET white_id = ?, black_id = ?, handicap = ?, result = ?, drawn_up_down = ?, locked = ?,
              version = version + 1, updated_at = ?
          WHERE tournament_id = ? AND id = ? AND version = ?`,
       )
@@ -909,7 +892,6 @@ export function updateGame(
         whiteId,
         blackId,
         handicap,
-        komi,
         result,
         drawnUpDown,
         locked,

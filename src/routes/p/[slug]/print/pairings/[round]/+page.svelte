@@ -50,6 +50,8 @@
   endDate={data.pub.endDate}
   totalRounds={data.pub.totalRounds}
   roundNumber={data.round.roundNumber}
+  evenKomi={data.pub.evenKomi}
+  handicapKomi={data.pub.handicapKomi}
   games={data.round.games}
   players={data.pub.players}
   {lang}

@@ -94,7 +94,6 @@ export interface Game {
   /** Player ID of Black, or null when isBye === true. */
   blackId: string | null;
   handicap: number;
-  komi: number;
   result: GameResult;
   /** +1 if white had higher main score, -1 if lower, 0 if equal (or bye). */
   drawnUpDown?: -1 | 0 | 1;
@@ -236,7 +235,6 @@ export interface RoundCell {
   forfeit: boolean;
   color: 'white' | 'black' | null;
   handicap: number;
-  komi: number;
   opponentId: string | null;
   /** 1-based standings row number (matches EGD roundResults numbering). */
   opponentPlace: number | null;

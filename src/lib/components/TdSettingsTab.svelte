@@ -391,11 +391,11 @@
         </label>
         <label class="field">
           <span>{t('evenKomi', lang)}</span>
-          <input class="input mono" type="number" step="0.5" bind:value={evenKomi} />
+          <input class="input mono" type="number" step="0.5" min="-100" max="100" bind:value={evenKomi} />
         </label>
         <label class="field">
           <span>{t('handicapKomi', lang)}</span>
-          <input class="input mono" type="number" step="0.5" bind:value={handicapKomi} />
+          <input class="input mono" type="number" step="0.5" min="-100" max="100" bind:value={handicapKomi} />
         </label>
       </div>
       <label class="check-line">

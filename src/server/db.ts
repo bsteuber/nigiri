@@ -109,7 +109,6 @@ CREATE TABLE IF NOT EXISTS games (
   white_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
   black_id TEXT REFERENCES players(id) ON DELETE CASCADE,
   handicap INTEGER NOT NULL DEFAULT 0,
-  komi REAL NOT NULL DEFAULT 6.5,
   result TEXT NOT NULL DEFAULT 'unknown',
   drawn_up_down INTEGER NOT NULL DEFAULT 0,
   locked INTEGER NOT NULL DEFAULT 0,
@@ -204,11 +203,18 @@ export function migrateDatabase(db: Database): void {
     db.exec('ALTER TABLE rounds ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
   }
 
+  const gameCols = new Set(
+    db.query<{ name: string }, []>('PRAGMA table_info(games)').all().map((c) => c.name),
+  );
+  if (gameCols.has('komi')) {
+    db.exec('ALTER TABLE games DROP COLUMN komi');
+  }
+
   const existing = db
     .query<{ value: string }, [string]>('SELECT value FROM meta WHERE key = ?')
     .get('schema_version');
-  if (!existing || existing.value !== '2') {
-    setMeta(db, 'schema_version', '2');
+  if (!existing || existing.value !== '3') {
+    setMeta(db, 'schema_version', '3');
   }
 }
 
