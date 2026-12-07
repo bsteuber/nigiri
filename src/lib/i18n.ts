@@ -249,6 +249,14 @@ const DICT = {
   printPairings: { de: 'Paarungen drucken', en: 'Print Pairings' },
   printWalllist: { de: 'Tabelle drucken', en: 'Print Walllist' },
   warnings: { de: 'Hinweise', en: 'Warnings' },
+  pairingWarningSingle: { de: 'Paarungshinweis', en: 'Pairing warning' },
+  pairingWarningsTitle: { de: 'Paarungshinweise', en: 'Pairing warnings' },
+  rematchWarningTitle: { de: 'Wiederholungspaarung', en: 'Rematch warning' },
+  rematchWarningsTitle: { de: 'Wiederholungspaarungen', en: 'Rematch warnings' },
+  rematchWarningSubtitle: {
+    de: 'Diese Spieler haben bereits in einer früheren Runde gegeneinander gespielt.',
+    en: 'These players have already played each other in an earlier round.',
+  },
   noRoundsYet: {
     de: 'Noch keine Runde ausgelost. Bestätige Spieler im Check-in und starte Runde 1.',
     en: 'No rounds paired yet. Confirm players in Check-in and generate Round 1.',

@@ -7,6 +7,13 @@
   import { apiJson } from '$lib/api.ts';
   import { t, type Lang } from '$lib/i18n.ts';
   import type { createOfflineQueue } from '$lib/offline.ts';
+  import {
+    findRematchWarningsByGame,
+    formatPairingWarning,
+    formatRematchChip,
+    formatRematchTooltip,
+    reconcileRoundWarnings,
+  } from '$lib/warnings.ts';
   import GoStone from './GoStone.svelte';
 
   let {
@@ -49,12 +56,34 @@
     tdState.rounds.find((r) => r.roundNumber === selectedRoundNum) ?? null,
   );
   const isDraft = $derived(activeRound?.status === 'draft');
+  const priorRounds = $derived(
+    activeRound ? tdState.rounds.filter((r) => r.roundNumber < activeRound.roundNumber) : [],
+  );
 
   const playerMap = $derived.by(() => {
     const map = new Map<string, StoredPlayer>();
     for (const p of tdState.players) map.set(p.id, p);
     return map;
   });
+
+  const formattedWarnings = $derived.by(() => {
+    if (!activeRound) return [];
+    const reconciled = reconcileRoundWarnings(activeRound, priorRounds);
+    if (reconciled.length === 0) return [];
+    return reconciled.map((w) =>
+      formatPairingWarning(w, lang, {
+        playerMap,
+        roundGames: activeRound.games,
+        priorRounds,
+      }),
+    );
+  });
+
+  const rematchWarnings = $derived(formattedWarnings.filter((w) => w.severity === 'danger'));
+  const otherWarnings = $derived(formattedWarnings.filter((w) => w.severity !== 'danger'));
+  const rematchByGameId = $derived(
+    activeRound ? findRematchWarningsByGame(activeRound, priorRounds) : new Map(),
+  );
 
   let busy = $state(false);
   let feedback = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -844,13 +873,77 @@
       </div>
     {/if}
 
-    <!-- Pairing Warnings -->
-    {#if activeRound.warnings.length > 0}
-      <div class="alert alert-warn">
-        <strong>{t('warnings', lang)} ({activeRound.warnings.length}):</strong>
+    <!-- High-Severity Rematch Warnings -->
+    {#if rematchWarnings.length > 0}
+      <div class="alert alert-rematch" role="alert">
+        <div class="warn-header warn-header-danger">
+          <svg
+            class="warn-icon"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <strong>
+            {rematchWarnings.length === 1
+              ? t('rematchWarningTitle', lang)
+              : `${t('rematchWarningsTitle', lang)} (${rematchWarnings.length})`}
+          </strong>
+          <span class="warn-subtitle">{t('rematchWarningSubtitle', lang)}</span>
+        </div>
         <ul class="warn-list">
-          {#each activeRound.warnings as w}
-            <li><span class="mono">[{w.code}]</span> {w.message}</li>
+          {#each rematchWarnings as w}
+            <li class="warn-item">
+              {#if w.boardLabel}
+                <span class="warn-chip warn-chip-danger">{w.boardLabel}</span>
+              {/if}
+              <span class="warn-text">
+                {#if w.playersText}
+                  <strong>{w.playersText}</strong> — {w.detail}
+                {:else}
+                  {w.detail}
+                {/if}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
+
+    <!-- Standard Pairing Warnings -->
+    {#if otherWarnings.length > 0}
+      <div class="alert alert-warn alert-warn-panel">
+        <div class="warn-header">
+          <strong>
+            {otherWarnings.length === 1
+              ? t('pairingWarningSingle', lang)
+              : `${t('pairingWarningsTitle', lang)} (${otherWarnings.length})`}
+          </strong>
+        </div>
+        <ul class="warn-list">
+          {#each otherWarnings as w}
+            <li class="warn-item">
+              <span class="warn-chip warn-chip-caution">{w.label}</span>
+              {#if w.boardLabel}
+                <span class="warn-board-tag">{w.boardLabel}</span>
+              {/if}
+              <span class="warn-text">
+                {#if w.playersText}
+                  <strong>{w.playersText}</strong> — {w.detail}
+                {:else}
+                  {w.detail}
+                {/if}
+              </span>
+            </li>
           {/each}
         </ul>
       </div>
@@ -901,9 +994,11 @@
               {@const bDef = isDefaultWin(game, 'black')}
               {@const draw = isDraw(game)}
               {@const rareShort = rareResultShort(game.result)}
+              {@const rematchInfo = rematchByGameId.get(game.id) ?? null}
               <tr
                 class:row-match={wMatch || bMatch}
                 class:is-locked={isDraft && game.locked}
+                class:row-rematch={rematchInfo !== null}
               >
                 <td class="col-board">{isBye ? '' : game.table}</td>
 
@@ -1063,6 +1158,14 @@
                 <td class="col-actions">
                   {#if isDraft}
                     <div class="draft-row-actions">
+                      {#if rematchInfo}
+                        <span
+                          class="rematch-chip"
+                          title={formatRematchTooltip(rematchInfo.previousRounds, lang)}
+                        >
+                          {formatRematchChip(rematchInfo.previousRounds, lang)}
+                        </span>
+                      {/if}
                       {#if !isBye}
                         <button
                           type="button"
@@ -1107,21 +1210,31 @@
                       </button>
                     </div>
                   {:else if !isBye}
-                    <button
-                      type="button"
-                      class="more-btn"
-                      class:has-rare={rareShort !== null}
-                      aria-haspopup="menu"
-                      aria-expanded={openResultMenu?.gameId === game.id}
-                      aria-label={t('moreResults', lang)}
-                      title={t('moreResults', lang)}
-                      onclick={(e) => toggleResultMenu(e, game)}
-                    >
-                      {#if rareShort}
-                        <span class="rare-badge">{rareShort}</span>
+                    <div class="published-row-actions">
+                      {#if rematchInfo}
+                        <span
+                          class="rematch-chip"
+                          title={formatRematchTooltip(rematchInfo.previousRounds, lang)}
+                        >
+                          {formatRematchChip(rematchInfo.previousRounds, lang)}
+                        </span>
                       {/if}
-                      <span>···</span>
-                    </button>
+                      <button
+                        type="button"
+                        class="more-btn"
+                        class:has-rare={rareShort !== null}
+                        aria-haspopup="menu"
+                        aria-expanded={openResultMenu?.gameId === game.id}
+                        aria-label={t('moreResults', lang)}
+                        title={t('moreResults', lang)}
+                        onclick={(e) => toggleResultMenu(e, game)}
+                      >
+                        {#if rareShort}
+                          <span class="rare-badge">{rareShort}</span>
+                        {/if}
+                        <span>···</span>
+                      </button>
+                    </div>
                   {/if}
                 </td>
               </tr>
@@ -1414,10 +1527,76 @@
     flex-wrap: wrap;
   }
 
+  .alert-rematch {
+    background: var(--red-soft);
+    border: 1px solid #fca5a5;
+    border-left: 4px solid var(--red);
+    color: var(--red);
+  }
+  .alert-warn-panel {
+    border-left: 3px solid #d97706;
+  }
+  .warn-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13.5px;
+  }
+  .warn-header-danger {
+    font-size: 14px;
+  }
+  .warn-icon {
+    flex-shrink: 0;
+  }
+  .warn-subtitle {
+    font-size: 12.5px;
+    font-weight: 400;
+    opacity: 0.9;
+  }
   .warn-list {
-    margin: 6px 0 0 18px;
+    list-style: none;
+    margin: 8px 0 0;
     padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     font-size: 13px;
+  }
+  .warn-item {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    flex-wrap: wrap;
+    line-height: 1.4;
+  }
+  .warn-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .warn-chip-danger {
+    background: var(--red);
+    color: #ffffff;
+  }
+  .warn-chip-caution {
+    background: #fef3c7;
+    border: 1px solid #fcd34d;
+    color: var(--amber);
+  }
+  .warn-board-tag {
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+    white-space: nowrap;
+  }
+  .warn-text {
+    min-width: 0;
   }
 
   /* Pairings Table (mirrors PublicViewContent.svelte) */
@@ -1552,6 +1731,32 @@
   }
   tr.is-locked td {
     background: #fafafa;
+  }
+  tr.row-rematch td {
+    background: var(--red-soft);
+  }
+  tr.row-rematch td.col-board {
+    box-shadow: inset 3px 0 0 var(--red);
+    color: var(--red);
+    font-weight: 600;
+  }
+  .rematch-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--red);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+  .published-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .stone-spacer {
     display: inline-block;

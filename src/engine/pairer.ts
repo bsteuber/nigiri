@@ -12,6 +12,7 @@ import type {
   Criterion,
   DrawUpDownMode,
   Game,
+  PairConstraint,
   PairRoundOptions,
   PairRoundResult,
   PairingWarning,
@@ -758,6 +759,137 @@ function solveContextMatching(
   };
 }
 
+function scoreGroupOf(entry: StandingEntry, config: TournamentConfig): number {
+  const mainScore = config.system === 'macmahon' ? entry.mms : entry.nbw;
+  return Math.floor(mainScore + 1e-6);
+}
+
+function collectRoundWarnings(
+  games: ReadonlyArray<Game>,
+  history: TournamentHistory,
+  priorGames: ReadonlyArray<Game>,
+  config: TournamentConfig,
+  round: number,
+  forbiddenPairs: ReadonlySet<string>,
+  unwantedPairs: ReadonlySet<string>,
+): PairingWarning[] {
+  const playedRoundsByPair = new Map<string, number[]>();
+  for (const g of priorGames) {
+    if (g.round < 1 || g.round >= round || g.blackId === null) continue;
+    const pk = pairKey(g.whiteId, g.blackId);
+    const list = playedRoundsByPair.get(pk);
+    if (list) {
+      if (!list.includes(g.round)) list.push(g.round);
+    } else {
+      playedRoundsByPair.set(pk, [g.round]);
+    }
+  }
+  for (const list of playedRoundsByPair.values()) {
+    list.sort((a, b) => a - b);
+  }
+
+  const orderedGames = [...games].sort((a, b) => {
+    if (a.table === 0 && b.table === 0) return 0;
+    if (a.table === 0) return 1;
+    if (b.table === 0) return -1;
+    return a.table - b.table;
+  });
+
+  const warnings: PairingWarning[] = [];
+
+  for (const g of orderedGames) {
+    if (g.blackId === null) {
+      const byeEntry = history.entriesById.get(g.whiteId);
+      if (byeEntry && byeEntry.byeCount > 0) {
+        warnings.push({
+          code: 'DOUBLE_BYE',
+          message: `${fullName(byeEntry.player)} received more than one bye`,
+          playerIds: [byeEntry.player.id],
+          table: 0,
+        });
+      }
+      continue;
+    }
+
+    const e1 = history.entriesById.get(g.whiteId);
+    const e2 = history.entriesById.get(g.blackId);
+    const name1 = e1 ? fullName(e1.player) : g.whiteId;
+    const name2 = e2 ? fullName(e2.player) : g.blackId;
+    const pk = pairKey(g.whiteId, g.blackId);
+
+    if (history.playedPairs.has(pk)) {
+      const prevRounds = playedRoundsByPair.get(pk) ?? [];
+      const roundSuffix =
+        prevRounds.length === 1
+          ? ` (already played in Round ${prevRounds[0]})`
+          : prevRounds.length > 1
+            ? ` (already played in Rounds ${prevRounds.join(', ')})`
+            : '';
+      warnings.push({
+        code: 'REMATCH',
+        message: `Rematch between ${name1} and ${name2}${roundSuffix}`,
+        playerIds: [g.whiteId, g.blackId],
+        table: g.table,
+        ...(prevRounds.length > 0 ? { previousRounds: prevRounds } : {}),
+      });
+    }
+
+    if (forbiddenPairs.has(pk)) {
+      warnings.push({
+        code: 'FORBIDDEN_BROKEN',
+        message: `Forbidden pairing between ${name1} and ${name2}`,
+        playerIds: [g.whiteId, g.blackId],
+        table: g.table,
+      });
+    } else if (unwantedPairs.has(pk)) {
+      warnings.push({
+        code: 'UNWANTED_PAIRED',
+        message: `Unwanted pairing between ${name1} and ${name2}`,
+        playerIds: [g.whiteId, g.blackId],
+        table: g.table,
+      });
+    }
+
+    if (e1 && e2) {
+      const gDiff = Math.abs(scoreGroupOf(e1, config) - scoreGroupOf(e2, config));
+      if (gDiff >= 3) {
+        warnings.push({
+          code: 'LARGE_SCORE_GAP',
+          message: `Score gap of ${gDiff} between ${name1} and ${name2}`,
+          playerIds: [g.whiteId, g.blackId],
+          table: g.table,
+          scoreGap: gDiff,
+        });
+      }
+    }
+  }
+
+  return warnings;
+}
+
+/**
+ * Evaluate pairing warnings for a complete round's games (including locked and manually swapped pairings).
+ */
+export function evaluateRoundWarnings(
+  games: ReadonlyArray<Game>,
+  players: ReadonlyArray<Player>,
+  priorGames: ReadonlyArray<Game>,
+  config: TournamentConfig,
+  round: number,
+  constraints: ReadonlyArray<PairConstraint> = [],
+): PairingWarning[] {
+  const eligiblePlayers = players.filter((p) => p.status === 'final');
+  const history = computeHistory(eligiblePlayers, priorGames, config, round - 1);
+  const forbiddenPairs = new Set<string>();
+  const unwantedPairs = new Set<string>();
+  for (const c of constraints) {
+    const pk = pairKey(c.playerA, c.playerB);
+    if (c.kind === 'forbidden') forbiddenPairs.add(pk);
+    else unwantedPairs.add(pk);
+  }
+  return collectRoundWarnings(games, history, priorGames, config, round, forbiddenPairs, unwantedPairs);
+}
+
 /**
  * Generate pairings for `round` (1-based) given all tournament players and prior games.
  * Respects `status === 'final'`, per-round participation lists, locked games, manual bye,
@@ -813,7 +945,6 @@ export function pairRound(
     else unwantedPairs.add(pk);
   }
 
-  const warnings: PairingWarning[] = [];
   let byeEntry: StandingEntry | null = null;
   let ctx: PairingContext;
   let attempt: SolveAttempt;
@@ -886,14 +1017,6 @@ export function pairRound(
       );
       attempt = solveContextMatching(ctx, options.forceExactDense ?? false, true);
     }
-
-    if (byeEntry.byeCount > 0) {
-      warnings.push({
-        code: 'DOUBLE_BYE',
-        message: `${fullName(byeEntry.player)} received more than one bye`,
-        playerIds: [byeEntry.player.id],
-      });
-    }
   } else {
     ctx = buildPairingContext(
       unlockedEntries,
@@ -921,36 +1044,6 @@ export function pairRound(
   for (const [u, v] of pairs) {
     const e1 = activeEntries[u]!;
     const e2 = activeEntries[v]!;
-    const pk = pairKey(e1.player.id, e2.player.id);
-
-    if (history.playedPairs.has(pk)) {
-      warnings.push({
-        code: 'REMATCH',
-        message: `Rematch between ${fullName(e1.player)} and ${fullName(e2.player)}`,
-        playerIds: [e1.player.id, e2.player.id],
-      });
-    }
-    if (forbiddenPairs.has(pk)) {
-      warnings.push({
-        code: 'FORBIDDEN_BROKEN',
-        message: `Forbidden pairing forced between ${fullName(e1.player)} and ${fullName(e2.player)}`,
-        playerIds: [e1.player.id, e2.player.id],
-      });
-    } else if (unwantedPairs.has(pk)) {
-      warnings.push({
-        code: 'UNWANTED_PAIRED',
-        message: `Unwanted pairing between ${fullName(e1.player)} and ${fullName(e2.player)}`,
-        playerIds: [e1.player.id, e2.player.id],
-      });
-    }
-    const gDiff = Math.abs(ctx.groupOf[u]! - ctx.groupOf[v]!);
-    if (gDiff >= 3) {
-      warnings.push({
-        code: 'LARGE_SCORE_GAP',
-        message: `Score gap of ${gDiff} between ${fullName(e1.player)} and ${fullName(e2.player)}`,
-        playerIds: [e1.player.id, e2.player.id],
-      });
-    }
 
     const { white, black, handicap } = chooseOrientation(ctx, e1, e2);
     const whiteMain = config.system === 'macmahon' ? white.mms : white.nbw;
@@ -990,6 +1083,16 @@ export function pairRound(
     if (b.table === 0) return -1;
     return a.table - b.table;
   });
+
+  const warnings = collectRoundWarnings(
+    generatedGames,
+    history,
+    priorGames,
+    config,
+    round,
+    forbiddenPairs,
+    unwantedPairs,
+  );
 
   return {
     round,

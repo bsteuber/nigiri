@@ -535,4 +535,197 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
       db.close();
     }
   });
+
+  test('swapDraftPlayers allows manual rematches with a REMATCH warning, persists through repair, and clears when undone', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const inv = createInvite(db, { kind: 'admin' });
+      const { user: td } = await redeemInviteNewUser(db, inv.token, {
+        email: 'rematch-td@example.org',
+        name: 'Rematch TD',
+        password: 'rematch-password-123',
+      });
+
+      const tournament = createTournament(db, td, {
+        name: 'Rematch Warning Open',
+        slug: 'rematch-warning-open',
+        preset: 'swiss',
+        totalRounds: 3,
+      });
+
+      for (const [lastName, firstName, rank] of [
+        ['Alpha', 'Ada', 2],
+        ['Beta', 'Ben', 2],
+        ['Gamma', 'Gia', 2],
+        ['Delta', 'Dan', 2],
+        ['Epsilon', 'Eli', 2],
+      ] as const) {
+        addPlayer(db, tournament, td, {
+          lastName,
+          firstName,
+          rank,
+          status: 'final',
+        });
+      }
+
+      // Generate, publish, and score Round 1
+      const r1 = generateDraftRound(db, tournament, td);
+      publishRound(db, tournament, 1, td, { expectedDrawId: r1.drawId, expectedVersion: r1.version });
+      const r1Published = listRoundsWithGames(db, tournament.id).find((r) => r.roundNumber === 1)!;
+      for (const g of r1Published.games) {
+        if (g.blackId === null) continue;
+        updateGame(db, tournament, g.id, td, { result: 'white', expectedVersion: g.version });
+      }
+
+      const r1ByePlayerId = r1Published.games.find((g) => g.blackId === null)!.whiteId;
+      const r1Board1 = r1Published.games.find((g) => g.blackId !== null)!;
+
+      // Generate Round 2 draft (automatic pairing avoids rematches and repeat byes)
+      const r2 = generateDraftRound(db, tournament, td);
+      expect(r2.warnings.filter((w) => w.code === 'REMATCH')).toHaveLength(0);
+      expect(r2.warnings.filter((w) => w.code === 'DOUBLE_BYE')).toHaveLength(0);
+
+      // Find where r1Board1's two players landed in Round 2 and manually swap them back together
+      const findSeat = (round: typeof r2, playerId: string) => {
+        for (const g of round.games) {
+          if (g.whiteId === playerId) return { game: g, seat: 'white' as const };
+          if (g.blackId === playerId) return { game: g, seat: 'black' as const };
+        }
+        throw new Error(`Player ${playerId} not found in round ${round.roundNumber}`);
+      };
+
+      const p1Loc = findSeat(r2, r1Board1.whiteId);
+      const p2Loc = findSeat(r2, r1Board1.blackId!);
+      expect(p1Loc.game.id).not.toBe(p2Loc.game.id);
+
+      // Swap p2 into the opponent seat of p1's board (or swap p1 with p2's opponent if p1 had the bye)
+      const targetBoard = p1Loc.game.blackId !== null ? p1Loc : p2Loc;
+      const movingPlayer = p1Loc.game.blackId !== null ? p2Loc : p1Loc;
+      const opponentSeat: 'white' | 'black' = targetBoard.seat === 'white' ? 'black' : 'white';
+
+      const afterRematchSwap = swapDraftPlayers(db, tournament, 2, td, {
+        gameAId: targetBoard.game.id,
+        seatA: opponentSeat,
+        gameBId: movingPlayer.game.id,
+        seatB: movingPlayer.seat,
+        expectedDrawId: r2.drawId,
+        expectedVersion: r2.version,
+      });
+
+      const rematchWarnings = afterRematchSwap.warnings.filter((w) => w.code === 'REMATCH');
+      expect(rematchWarnings.length).toBeGreaterThanOrEqual(1);
+      const createdRematch = rematchWarnings.find(
+        (w) =>
+          w.playerIds.includes(r1Board1.whiteId) && w.playerIds.includes(r1Board1.blackId!),
+      );
+      expect(createdRematch).toBeDefined();
+      expect(createdRematch!.previousRounds).toEqual([1]);
+      expect(createdRematch!.table).toBe(targetBoard.game.table);
+
+      // Lock that rematch game and re-pair unlocked games: REMATCH warning must remain!
+      const rematchGame = afterRematchSwap.games.find(
+        (g) =>
+          g.blackId !== null &&
+          ((g.whiteId === r1Board1.whiteId && g.blackId === r1Board1.blackId) ||
+            (g.whiteId === r1Board1.blackId && g.blackId === r1Board1.whiteId)),
+      )!;
+      updateGame(db, tournament, rematchGame.id, td, { locked: true, expectedVersion: rematchGame.version });
+
+      const afterRepair = repairUnlockedGames(db, tournament, 2, td);
+      expect(
+        afterRepair.warnings.some(
+          (w) =>
+            w.code === 'REMATCH' &&
+            w.playerIds.includes(r1Board1.whiteId) &&
+            w.playerIds.includes(r1Board1.blackId!),
+        ),
+      ).toBe(true);
+
+      // Swap the Round 1 bye player into Round 2's bye seat -> DOUBLE_BYE warning appears
+      const r2ByeGame = afterRepair.games.find((g) => g.blackId === null)!;
+      if (r2ByeGame.whiteId !== r1ByePlayerId) {
+        const r1ByeLoc = findSeat(afterRepair, r1ByePlayerId);
+        const afterByeSwap = swapDraftPlayers(db, tournament, 2, td, {
+          gameAId: r2ByeGame.id,
+          seatA: 'white',
+          gameBId: r1ByeLoc.game.id,
+          seatB: r1ByeLoc.seat,
+          expectedDrawId: afterRepair.drawId,
+          expectedVersion: afterRepair.version,
+        });
+        expect(
+          afterByeSwap.warnings.some(
+            (w) => w.code === 'DOUBLE_BYE' && w.playerIds[0] === r1ByePlayerId,
+          ),
+        ).toBe(true);
+      }
+
+      // Unlock all games and re-pair -> warnings clear cleanly
+      const latestR2 = listRoundsWithGames(db, tournament.id).find((r) => r.roundNumber === 2)!;
+      for (const g of latestR2.games) {
+        if (g.locked) {
+          updateGame(db, tournament, g.id, td, { locked: false, expectedVersion: g.version });
+        }
+      }
+      const cleanR2 = repairUnlockedGames(db, tournament, 2, td, { unlockExistingBye: true });
+      expect(cleanR2.warnings.filter((w) => w.code === 'REMATCH')).toHaveLength(0);
+      expect(cleanR2.warnings.filter((w) => w.code === 'DOUBLE_BYE')).toHaveLength(0);
+
+      // Simulate a legacy pre-upgrade draft with an obsolete REMATCH warning -> color flip & publish heal it
+      const nonByeBoard = cleanR2.games.find((g) => g.blackId !== null)!;
+      db.query(
+        'UPDATE rounds SET warnings_json = ? WHERE tournament_id = ? AND round_number = 2',
+      ).run(
+        JSON.stringify([
+          {
+            code: 'REMATCH',
+            message: 'Stale legacy rematch',
+            playerIds: [r1Board1.whiteId, r1Board1.blackId!],
+          },
+        ]),
+        tournament.id,
+      );
+      const afterColorFlip = swapDraftPlayers(db, tournament, 2, td, {
+        gameAId: nonByeBoard.id,
+        seatA: 'white',
+        gameBId: nonByeBoard.id,
+        seatB: 'black',
+        expectedDrawId: cleanR2.drawId,
+        expectedVersion: cleanR2.version,
+      });
+      expect(afterColorFlip.warnings.filter((w) => w.code === 'REMATCH')).toHaveLength(0);
+
+      // Simulate a legacy pre-upgrade draft with a rematch on board but empty warnings_json -> publish heals it
+      const p1Loc2 = findSeat(afterColorFlip, r1Board1.whiteId);
+      const p2Loc2 = findSeat(afterColorFlip, r1Board1.blackId!);
+      const targetBoard2 = p1Loc2.game.blackId !== null ? p1Loc2 : p2Loc2;
+      const movingPlayer2 = p1Loc2.game.blackId !== null ? p2Loc2 : p1Loc2;
+      const oppSeat2: 'white' | 'black' = targetBoard2.seat === 'white' ? 'black' : 'white';
+      const swappedForPublish = swapDraftPlayers(db, tournament, 2, td, {
+        gameAId: targetBoard2.game.id,
+        seatA: oppSeat2,
+        gameBId: movingPlayer2.game.id,
+        seatB: movingPlayer2.seat,
+        expectedDrawId: afterColorFlip.drawId,
+        expectedVersion: afterColorFlip.version,
+      });
+      db.query(
+        'UPDATE rounds SET warnings_json = ? WHERE tournament_id = ? AND round_number = 2',
+      ).run('[]', tournament.id);
+      const publishedR2 = publishRound(db, tournament, 2, td, {
+        expectedDrawId: swappedForPublish.drawId,
+        expectedVersion: swappedForPublish.version,
+      });
+      expect(
+        publishedR2.warnings.some(
+          (w) =>
+            w.code === 'REMATCH' &&
+            w.playerIds.includes(r1Board1.whiteId) &&
+            w.playerIds.includes(r1Board1.blackId!),
+        ),
+      ).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
 });

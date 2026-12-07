@@ -289,6 +289,12 @@ export interface PairingWarning {
   code: 'REMATCH' | 'FORBIDDEN_BROKEN' | 'UNWANTED_PAIRED' | 'DOUBLE_BYE' | 'LARGE_SCORE_GAP';
   message: string;
   playerIds: string[];
+  /** Board number for paired games (1-based), or 0 for a bye. */
+  table?: number;
+  /** Earlier round number(s) in which these players already met (for REMATCH). */
+  previousRounds?: number[];
+  /** Integer score-group gap between the paired players (for LARGE_SCORE_GAP). */
+  scoreGap?: number;
 }
 
 export interface PairRoundOptions {

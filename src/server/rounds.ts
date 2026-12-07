@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { computeHandicap } from '../engine/handicap.ts';
 import { resolveEffectiveConfig } from '../engine/macmahon.ts';
-import { pairRound } from '../engine/pairer.ts';
+import { evaluateRoundWarnings, pairRound } from '../engine/pairer.ts';
 import { computeHistory } from '../engine/scoring.ts';
 import type { GameResult } from '../engine/types.ts';
 import type { AuthUser } from './auth.ts';
@@ -317,11 +317,22 @@ export function publishRound(
     const players = listPlayers(db, tournament.id);
     validateRoundRoster(roundNumber, target.games, players);
 
+    const priorGames = rounds.filter((r) => r.roundNumber < roundNumber).flatMap((r) => r.games);
+    const constraints = listPairConstraints(db, tournament.id);
+    const warnings = evaluateRoundWarnings(
+      target.games,
+      players,
+      priorGames,
+      tournament.config,
+      roundNumber,
+      constraints,
+    );
+
     nextPublishedRound = Math.max(tournament.publishedRound, roundNumber);
     db.query(
-      `UPDATE rounds SET status = 'published', version = version + 1, published_at = ?, updated_at = ?
+      `UPDATE rounds SET status = 'published', version = version + 1, warnings_json = ?, published_at = ?, updated_at = ?
        WHERE tournament_id = ? AND round_number = ?`,
-    ).run(now, now, tournament.id, roundNumber);
+    ).run(JSON.stringify(warnings), now, now, tournament.id, roundNumber);
 
     db.query(
       `UPDATE tournaments SET published_round = ?, public_updated_at = ?, updated_at = ? WHERE id = ?`,
@@ -647,9 +658,33 @@ export function swapDraftPlayers(
         `UPDATE games SET white_id = ?, black_id = ?, result = ?, drawn_up_down = ?, version = version + 1, updated_at = ?
          WHERE tournament_id = ? AND id = ?`,
       ).run(gameA.blackId, gameA.whiteId, nextResult, nextDudd, now, tournament.id, gameA.id);
+
+      const players = listPlayers(db, tournament.id).filter((p) => p.status === 'final');
+      const priorGames = rounds.filter((r) => r.roundNumber < roundNumber).flatMap((r) => r.games);
+      const updatedGames = target.games.map((g) =>
+        g.id === gameA.id
+          ? {
+              ...g,
+              whiteId: gameA.blackId!,
+              blackId: gameA.whiteId,
+              result: nextResult,
+              drawnUpDown: nextDudd as -1 | 0 | 1,
+            }
+          : g,
+      );
+      const constraints = listPairConstraints(db, tournament.id);
+      const warnings = evaluateRoundWarnings(
+        updatedGames,
+        players,
+        priorGames,
+        tournament.config,
+        roundNumber,
+        constraints,
+      );
+
       db.query(
-        `UPDATE rounds SET version = version + 1, updated_at = ? WHERE tournament_id = ? AND round_number = ?`,
-      ).run(now, tournament.id, roundNumber);
+        `UPDATE rounds SET version = version + 1, warnings_json = ?, updated_at = ? WHERE tournament_id = ? AND round_number = ?`,
+      ).run(JSON.stringify(warnings), now, tournament.id, roundNumber);
       logAudit(db, tournament.id, user.id, 'draft_colors_swapped', {
         roundNumber,
         gameId: gameA.id,
@@ -777,9 +812,24 @@ export function swapDraftPlayers(
       gameB.id,
     );
 
+    const updatedGames = target.games.map((g) => {
+      if (g.id === gameA.id) return { ...g, ...updA };
+      if (g.id === gameB.id) return { ...g, ...updB };
+      return g;
+    });
+    const constraints = listPairConstraints(db, tournament.id);
+    const warnings = evaluateRoundWarnings(
+      updatedGames,
+      players,
+      priorGames,
+      tournament.config,
+      roundNumber,
+      constraints,
+    );
+
     db.query(
-      `UPDATE rounds SET version = version + 1, updated_at = ? WHERE tournament_id = ? AND round_number = ?`,
-    ).run(now, tournament.id, roundNumber);
+      `UPDATE rounds SET version = version + 1, warnings_json = ?, updated_at = ? WHERE tournament_id = ? AND round_number = ?`,
+    ).run(JSON.stringify(warnings), now, tournament.id, roundNumber);
 
     logAudit(db, tournament.id, user.id, 'draft_players_swapped', {
       roundNumber,
@@ -787,6 +837,8 @@ export function swapDraftPlayers(
       playerB,
       gameAId: gameA.id,
       gameBId: gameB.id,
+      warningCount: warnings.length,
+      rematchCount: warnings.filter((w) => w.code === 'REMATCH').length,
     });
   });
 

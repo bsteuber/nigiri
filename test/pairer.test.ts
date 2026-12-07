@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   createTournamentConfig,
+  evaluateRoundWarnings,
   pairKey,
   pairRound,
   parseRank,
@@ -242,5 +243,52 @@ describe('pairRound (MacMahon & Swiss)', () => {
     const r2 = pairRound(players, r1Games, customConfig, 2);
     expect(r2.games.length).toBe(76);
     expect(r2.warnings.filter((w) => w.code === 'REMATCH')).toHaveLength(0);
+  });
+
+  test('emits REMATCH with prior rounds and DOUBLE_BYE even for locked games and evaluateRoundWarnings', () => {
+    const players = buildRoster(['3d', '3d', '2d', '2d', '1d']);
+    const config = createTournamentConfig('classic-macmahon', { totalRounds: 3 });
+
+    const r1Games: Game[] = [
+      { id: 'r1-1', round: 1, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 0, result: 'white' },
+      { id: 'r1-2', round: 1, table: 2, whiteId: 'p3', blackId: 'p4', handicap: 0, result: 'black' },
+      { id: 'r1-bye', round: 1, table: 0, whiteId: 'p5', blackId: null, handicap: 0, result: 'white' },
+    ];
+
+    const lockedGames: Game[] = [
+      { id: 'r2-1', round: 2, table: 1, whiteId: 'p2', blackId: 'p1', handicap: 0, result: 'unknown', locked: true },
+      { id: 'r2-bye', round: 2, table: 0, whiteId: 'p5', blackId: null, handicap: 0, result: 'white', locked: true },
+    ];
+
+    const r2 = pairRound(players, r1Games, config, 2, { lockedGames });
+    const rematch = r2.warnings.find((w) => w.code === 'REMATCH');
+    expect(rematch).toBeDefined();
+    expect(rematch!.table).toBe(1);
+    expect(rematch!.previousRounds).toEqual([1]);
+    expect(new Set(rematch!.playerIds)).toEqual(new Set(['p1', 'p2']));
+
+    const doubleBye = r2.warnings.find((w) => w.code === 'DOUBLE_BYE');
+    expect(doubleBye).toBeDefined();
+    expect(doubleBye!.table).toBe(0);
+    expect(doubleBye!.playerIds).toEqual(['p5']);
+
+    const constraints: PairConstraint[] = [
+      { playerA: 'p3', playerB: 'p4', kind: 'forbidden' },
+    ];
+    const manualWarnings = evaluateRoundWarnings(
+      [
+        { id: 'r2-1', round: 2, table: 1, whiteId: 'p1', blackId: 'p2', handicap: 0, result: 'unknown' },
+        { id: 'r2-2', round: 2, table: 2, whiteId: 'p3', blackId: 'p4', handicap: 0, result: 'unknown' },
+        { id: 'r2-bye', round: 2, table: 0, whiteId: 'p5', blackId: null, handicap: 0, result: 'white' },
+      ],
+      players,
+      r1Games,
+      config,
+      2,
+      constraints,
+    );
+    expect(manualWarnings.filter((w) => w.code === 'REMATCH')).toHaveLength(2);
+    expect(manualWarnings.some((w) => w.code === 'FORBIDDEN_BROKEN' && w.table === 2)).toBe(true);
+    expect(manualWarnings.some((w) => w.code === 'DOUBLE_BYE' && w.playerIds[0] === 'p5')).toBe(true);
   });
 });
