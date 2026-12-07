@@ -1,0 +1,457 @@
+import { describe, expect, test } from 'bun:test';
+import { exportEgfH9 } from '../src/engine/formats/egf.ts';
+import { exportOpenGothaXml } from '../src/engine/formats/opengotha.ts';
+import { createInvite, redeemInviteNewUser } from '../src/server/auth.ts';
+import { openDatabase } from '../src/server/db.ts';
+import { replaceEgdPlayers } from '../src/server/egd.ts';
+import { getPublicTournamentState } from '../src/server/public.ts';
+import {
+  generateDraftRound,
+  publishRound,
+  repairUnlockedGames,
+  swapDraftPlayers,
+  undoRound,
+  updateGame,
+} from '../src/server/rounds.ts';
+import { publicSseHub, type PublicSseEvent } from '../src/server/sse.ts';
+import {
+  addPairConstraint,
+  addPlayer,
+  createTournament,
+  getTournamentById,
+  importCsvIntoTournament,
+  importXmlIntoTournament,
+  listPlayers,
+  listRoundsWithGames,
+  ServiceError,
+  updatePlayer,
+  updateTournamentSettings,
+} from '../src/server/tournaments.ts';
+
+describe('Tournament lifecycle, draft/publish boundary, manual overrides & optimistic concurrency', () => {
+  test('enforces draft-vs-published visibility, manual draft edits, optimistic concurrency, and exports', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const inv = createInvite(db, { kind: 'admin' });
+      const { user: td } = await redeemInviteNewUser(db, inv.token, {
+        email: 'director@example.org',
+        name: 'Director',
+        password: 'director-password-123',
+      });
+
+      // Seed local EGD mirror for CSV auto-matching
+      replaceEgdPlayers(db, [
+        {
+          pin: '10100001',
+          lastName: 'Becker',
+          firstName: 'Clara',
+          country: 'DE',
+          club: 'Chem',
+          grade: '2d',
+          rank: 1,
+          gor: 2215,
+          lastAppearance: 'T261001A',
+        },
+        {
+          pin: '10100002',
+          lastName: 'Krause',
+          firstName: 'Jonas',
+          country: 'DE',
+          club: 'Dres',
+          grade: '1k',
+          rank: -1,
+          gor: 2012,
+          lastAppearance: 'T261001A',
+        },
+      ]);
+
+      const tournament = createTournament(db, td, {
+        name: '3. Chemnitzer Pincer',
+        slug: 'pincer-3',
+        preset: 'classic-macmahon',
+        location: 'Chemnitz',
+        country: 'DE',
+        totalRounds: 5,
+      });
+
+      const events: PublicSseEvent[] = [];
+      const unsub = publicSseHub.subscribe('pincer-3', (e) => events.push(e));
+
+      try {
+        // 1. Import CSV -> lands as preliminary, auto-matched against local EGD
+        const csvRes = importCsvIntoTournament(
+          db,
+          tournament,
+          td,
+          [
+            'lastName,firstName,rank,club,country',
+            'Becker,Clara,2d,Chem,DE',
+            'Krause,Jonas,1k,Dres,DE',
+            'Weber,Mila,3k,Leip,DE',
+            'Hoffmann,Lukas,4k,Berl,DE',
+            'Schulz,Nora,6k,Jena,DE',
+          ].join('\n'),
+        );
+        expect(csvRes.importedCount).toBe(5);
+        expect(csvRes.matchedEgdCount).toBe(2);
+
+        const importedPlayers = listPlayers(db, tournament.id);
+        const clara = importedPlayers.find((p) => p.lastName === 'Becker')!;
+        expect(clara.egdPin).toBe('10100001');
+        expect(clara.rating).toBe(2215);
+        expect(clara.status).toBe('preliminary');
+
+        // Public view MUST NOT leak preliminary players
+        let pub = getPublicTournamentState(db, 'pincer-3')!;
+        expect(pub.players.length).toBe(0);
+        expect(events.length).toBe(0);
+
+        // 2. Check in all 5 players (1-tap final) -> live immediately on public view + SSE
+        for (const p of importedPlayers) {
+          updatePlayer(db, tournament, p.id, td, { status: 'final', expectedVersion: p.version });
+        }
+        pub = getPublicTournamentState(db, 'pincer-3')!;
+        expect(pub.players.length).toBe(5);
+        expect(events.some((e) => e.type === 'players_updated')).toBe(true);
+
+        // Stale player version rejected with 409
+        expect(() =>
+          updatePlayer(db, tournament, clara.id, td, { status: 'preliminary', expectedVersion: 1 }),
+        ).toThrow(ServiceError);
+
+        // Add forbidden pair constraint between Clara and Jonas
+        const jonas = importedPlayers.find((p) => p.lastName === 'Krause')!;
+        addPairConstraint(db, tournament, td, clara.id, jonas.id, 'forbidden');
+
+        // 3. Generate DRAFT Round 1 (odd 5 players -> 2 boards + 1 bye)
+        const eventsBeforeDraft = events.length;
+        const publicUpdatedBeforeDraft = getPublicTournamentState(db, 'pincer-3')!.updatedAt;
+        const draft1 = generateDraftRound(db, tournament, td);
+        expect(draft1.status).toBe('draft');
+        expect(draft1.games.length).toBe(3);
+
+        // Forbidden pair respected
+        expect(
+          draft1.games.some(
+            (g) =>
+              (g.whiteId === clara.id && g.blackId === jonas.id) ||
+              (g.whiteId === jonas.id && g.blackId === clara.id),
+          ),
+        ).toBe(false);
+
+        // STRICT VISIBILITY BOUNDARY: draft round is hidden from public view, does not change updatedAt, AND fires NO SSE!
+        pub = getPublicTournamentState(db, 'pincer-3')!;
+        expect(pub.publishedRound).toBe(0);
+        expect(pub.rounds.length).toBe(0);
+        expect(pub.updatedAt).toBe(publicUpdatedBeforeDraft);
+        expect(pub.standings.every((s) => s.roundResults.length === 0)).toBe(true);
+        // Public standings strip internal StoredPlayer metadata
+        expect('version' in (pub.standings[0]!.player as unknown as Record<string, unknown>)).toBe(false);
+        expect(events.length).toBe(eventsBeforeDraft);
+
+        // Demoting a paired player to preliminary is blocked
+        expect(() =>
+          updatePlayer(db, tournament, clara.id, td, { status: 'preliminary' }),
+        ).toThrow(/already has paired games/i);
+
+        // 4. Draft manual controls: color flip preserves actual winner & flips DUDD, cross-table swap protects results
+        const board1 = draft1.games.find((g) => g.table === 1)!;
+        const origW = board1.whiteId;
+        const origB = board1.blackId!;
+        const origDudd = board1.drawnUpDown ?? 0;
+
+        // Enter a draft result ('white' = origW won), then flip colors -> result must invert to 'black' (origW still won!)
+        const withDraftRes = updateGame(db, tournament, board1.id, td, {
+          result: 'white',
+          expectedVersion: board1.version,
+        });
+        const editedB1 = updateGame(db, tournament, board1.id, td, {
+          swapColors: true,
+          handicap: 2,
+          locked: true,
+          expectedVersion: withDraftRes.version,
+        });
+        expect(editedB1.whiteId).toBe(origB);
+        expect(editedB1.blackId).toBe(origW);
+        expect(editedB1.result).toBe('black'); // winner preserved!
+        expect(Number(editedB1.drawnUpDown)).toBe(origDudd === 0 ? 0 : -origDudd);
+        expect(editedB1.handicap).toBe(2);
+        expect(editedB1.komi).toBe(0.5);
+        expect(editedB1.locked).toBe(true);
+
+        // Re-pair unlocked preserves locked board 1
+        const repaired = repairUnlockedGames(db, tournament, 1, td);
+        const keptB1 = repaired.games.find((g) => g.id === board1.id)!;
+        expect(keptB1.locked).toBe(true);
+        expect(keptB1.whiteId).toBe(origB);
+        expect(keptB1.blackId).toBe(origW);
+
+        // Cross-table swap rejects board with existing result unless clearResults=true
+        const b2Now = repaired.games.find((g) => g.table === 2)!;
+        expect(() =>
+          swapDraftPlayers(db, tournament, 1, td, {
+            gameAId: keptB1.id,
+            seatA: 'white',
+            gameBId: b2Now.id,
+            seatB: 'white',
+          }),
+        ).toThrow(/clear existing results/i);
+
+        const swapped = swapDraftPlayers(db, tournament, 1, td, {
+          gameAId: keptB1.id,
+          seatA: 'white',
+          gameBId: b2Now.id,
+          seatB: 'white',
+          clearResults: true,
+        });
+        const postSwapIds = new Set(
+          swapped.games.flatMap((g) => (g.blackId ? [g.whiteId, g.blackId] : [g.whiteId])),
+        );
+        expect(postSwapIds.size).toBe(5);
+        expect(swapped.games.find((g) => g.id === board1.id)!.result).toBe('unknown');
+
+        // Unlock board 1 and assign manual bye to Clara -> locked so subsequent re-pair preserves it!
+        const postB1 = swapped.games.find((g) => g.id === board1.id)!;
+        updateGame(db, tournament, postB1.id, td, { locked: false });
+        // Invalid manual bye player rejected (no silent fallback)
+        expect(() =>
+          repairUnlockedGames(db, tournament, 1, td, {
+            manualByePlayerId: 'nonexistent-player',
+            unlockExistingBye: true,
+          }),
+        ).toThrow(/not confirmed and participating/i);
+
+        const withManualBye = repairUnlockedGames(db, tournament, 1, td, {
+          manualByePlayerId: clara.id,
+          unlockExistingBye: true,
+        });
+        const byeGame = withManualBye.games.find((g) => g.blackId === null)!;
+        expect(byeGame.whiteId).toBe(clara.id);
+        expect(byeGame.locked).toBe(true);
+
+        // Stale draw guard on publish returns 409 round_conflict
+        expect(() =>
+          publishRound(db, getTournamentById(db, tournament.id)!, 1, td, {
+            expectedDrawId: 'wrong-draw-id',
+            expectedVersion: withManualBye.version,
+          }),
+        ).toThrow(/modified by another TD/i);
+
+        // Still 0 public rounds before explicit Publish!
+        expect(getPublicTournamentState(db, 'pincer-3')!.rounds.length).toBe(0);
+
+        // 5. Explicit Publish Round 1 gate (with exact drawId + version guard)
+        const published1 = publishRound(db, getTournamentById(db, tournament.id)!, 1, td, {
+          expectedDrawId: withManualBye.drawId,
+          expectedVersion: withManualBye.version,
+        });
+        expect(published1.status).toBe('published');
+        expect(published1.publishedAt).not.toBeNull();
+
+        pub = getPublicTournamentState(db, 'pincer-3')!;
+        expect(pub.publishedRound).toBe(1);
+        expect(pub.rounds.length).toBe(1);
+        expect(pub.rounds[0]!.games.length).toBe(3);
+        expect(events.some((e) => e.type === 'round_published')).toBe(true);
+
+        // Structural edits blocked after publish
+        const pubGame = published1.games.find((g) => g.table === 1)!;
+        expect(() =>
+          updateGame(db, getTournamentById(db, tournament.id)!, pubGame.id, td, { handicap: 3 }),
+        ).toThrow(/draft/i);
+
+        // 6. Fast result entry + optimistic concurrency conflict detection + live public update
+        const updatedGame = updateGame(db, getTournamentById(db, tournament.id)!, pubGame.id, td, {
+          result: 'white',
+          expectedVersion: pubGame.version,
+        });
+        expect(updatedGame.result).toBe('white');
+        expect(updatedGame.version).toBe(pubGame.version + 1);
+        expect(events.some((e) => e.type === 'result_updated')).toBe(true);
+
+        // Public view reflects live result immediately
+        pub = getPublicTournamentState(db, 'pincer-3')!;
+        expect(pub.rounds[0]!.games.find((g) => g.id === pubGame.id)?.result).toBe('white');
+
+        // Stale undo using pre-result round version MUST fail with 409 round_conflict!
+        expect(() =>
+          undoRound(db, getTournamentById(db, tournament.id)!, 1, td, {
+            expectedDrawId: published1.drawId,
+            expectedVersion: published1.version, // pre-result version!
+          }),
+        ).toThrow(/modified by another TD/i);
+
+        // Stale offline sync triggers 409 conflict with currentGame
+        let conflictErr: ServiceError | null = null;
+        try {
+          updateGame(db, getTournamentById(db, tournament.id)!, pubGame.id, td, {
+            result: 'black',
+            expectedVersion: pubGame.version, // stale!
+          });
+        } catch (e) {
+          conflictErr = e as ServiceError;
+        }
+        expect(conflictErr).toBeInstanceOf(ServiceError);
+        expect(conflictErr!.status).toBe(409);
+        expect(conflictErr!.code).toBe('version_conflict');
+        expect((conflictErr!.details?.currentGame as { version: number }).version).toBe(
+          updatedGame.version,
+        );
+
+        // 7. Round 2 draft hidden while Round 1 remains live; Undo removes draft & preserves full audit snapshot
+        const pubUpdatedBeforeR2 = getPublicTournamentState(db, 'pincer-3')!.updatedAt;
+        const draft2 = generateDraftRound(db, getTournamentById(db, tournament.id)!, td);
+        expect(draft2.roundNumber).toBe(2);
+        expect(draft2.status).toBe('draft');
+        expect(getPublicTournamentState(db, 'pincer-3')!.rounds.length).toBe(1);
+        expect(getPublicTournamentState(db, 'pincer-3')!.updatedAt).toBe(pubUpdatedBeforeR2);
+
+        const undoRes = undoRound(db, getTournamentById(db, tournament.id)!, 2, td, {
+          expectedDrawId: draft2.drawId,
+          expectedVersion: draft2.version,
+        });
+        expect(undoRes.publishedRound).toBe(1);
+        expect(listRoundsWithGames(db, tournament.id).length).toBe(1);
+        expect(getPublicTournamentState(db, 'pincer-3')!.updatedAt).toBe(pubUpdatedBeforeR2);
+
+        const undoAudit = db
+          .query<{ details_json: string }, [string]>(
+            `SELECT details_json FROM audit_log WHERE tournament_id = ? AND action = 'round_undone' ORDER BY id DESC LIMIT 1`,
+          )
+          .get(tournament.id);
+        const undoDetails = JSON.parse(undoAudit!.details_json) as { games: unknown[] };
+        expect(undoDetails.games.length).toBe(draft2.games.length);
+
+        // 8. Export EGD .h2 & OpenGotha XML and verify XML import stages rounds as DRAFT and rejects bad round numbers
+        const finalPlayers = listPlayers(db, tournament.id).filter((p) => p.status === 'final');
+        const allGames = listRoundsWithGames(db, tournament.id).flatMap((r) => r.games);
+        const curTournament = getTournamentById(db, tournament.id)!;
+
+        const egf = exportEgfH9(finalPlayers, allGames, curTournament.config, 1);
+        expect(egf.filename.endsWith('.h2')).toBe(true);
+        expect(egf.content).toContain('; EV[3. Chemnitzer Pincer]');
+        expect(egf.content).toContain('|10100001');
+
+        const xml = exportOpenGothaXml(finalPlayers, allGames, curTournament.config);
+        const t2 = createTournament(db, td, {
+          name: 'Backup Restore',
+          slug: 'backup-restore',
+          preset: 'swiss',
+        });
+
+        // Malformed round numbers (huge, 0, 1.5, garbage, spoofed inside another attr) and oversized tableNumber rejected
+        for (const badRound of ['999999', '0', '1.5', 'garbage']) {
+          const badXml = xml.replace('roundNumber="1"', `roundNumber="${badRound}"`);
+          expect(() =>
+            importXmlIntoTournament(db, t2, td, badXml, { replaceExisting: true }),
+          ).toThrow(/roundNumber|out-of-range/i);
+        }
+        const spoofedXml = xml.replace(
+          'roundNumber="1"',
+          'note=\'roundNumber="1"\' roundNumber="0"',
+        );
+        expect(() =>
+          importXmlIntoTournament(db, t2, td, spoofedXml, { replaceExisting: true }),
+        ).toThrow(/roundNumber/i);
+        const hugeTableXml = xml.replace('tableNumber="1"', 'tableNumber="99999999999999999999"');
+        expect(() =>
+          importXmlIntoTournament(db, t2, td, hugeTableXml, { replaceExisting: true }),
+        ).toThrow(/tableNumber/i);
+
+        // XML config import into empty tournament updates public_updated_at & broadcasts SSE
+        const t2Events: PublicSseEvent[] = [];
+        const unsubT2 = publicSseHub.subscribe('backup-restore', (e) => t2Events.push(e));
+        const t2BeforePub = getPublicTournamentState(db, 'backup-restore')!;
+        try {
+          const xmlSummary = importXmlIntoTournament(db, t2, td, xml, {
+            replaceExisting: true,
+            importConfig: true,
+          });
+          expect(xmlSummary.importedPlayers).toBe(5);
+          expect(xmlSummary.importedRounds).toBe(1);
+          const t2AfterPub = getPublicTournamentState(db, 'backup-restore')!;
+          expect(t2AfterPub.rounds.length).toBe(0);
+          expect(t2AfterPub.players.length).toBe(0);
+          expect(t2Events.some((e) => e.type === 'tournament_updated')).toBe(true);
+          expect(t2AfterPub.updatedAt >= t2BeforePub.updatedAt).toBe(true);
+        } finally {
+          unsubT2();
+        }
+
+        // CSV with omitted country in a German tournament matches a unique French EGD player
+        replaceEgdPlayers(db, [
+          {
+            pin: '10990001',
+            lastName: 'Dupont',
+            firstName: 'Camille',
+            country: 'FR',
+            club: 'Pari',
+            grade: '1d',
+            rank: 0,
+            gor: 2115,
+            lastAppearance: 'T261001A',
+          },
+        ]);
+        const frCsv = importCsvIntoTournament(
+          db,
+          curTournament,
+          td,
+          ['lastName,firstName,rank', 'Dupont,Camille,1d'].join('\n'),
+        );
+        expect(frCsv.matchedEgdCount).toBe(1);
+        const camille = listPlayers(db, tournament.id).find((p) => p.lastName === 'Dupont')!;
+        expect(camille.egdPin).toBe('10990001');
+        expect(camille.country).toBe('FR');
+
+        // CSV allows distinct players who share a name when they have distinct valid PINs
+        const sameNameCsv = importCsvIntoTournament(
+          db,
+          curTournament,
+          td,
+          [
+            'lastName,firstName,rank,egdPin',
+            'Meyer,Alex,1k,11111111',
+            'Meyer,Alex,5k,22222222',
+          ].join('\n'),
+        );
+        expect(sameNameCsv.importedCount).toBe(2);
+        expect(sameNameCsv.skippedDuplicates).toBe(0);
+
+        // Settings update works
+        const updatedSettings = updateTournamentSettings(db, curTournament, td, {
+          preset: 'egf-macmahon',
+          applyPresetDefaults: true,
+        });
+        expect(updatedSettings.preset).toBe('egf-macmahon');
+        expect(updatedSettings.config.placementCriteria).toContain('EGFDC');
+
+        // Add walk-in player directly as final
+        const walkin = addPlayer(db, updatedSettings, td, {
+          lastName: 'Walkin',
+          firstName: 'Kai',
+          rank: -2,
+          status: 'final',
+        });
+        expect(walkin.status).toBe('final');
+        expect(getPublicTournamentState(db, 'pincer-3')!.players.length).toBe(6);
+
+        // Malformed legacy publicResultsUrl (non-string) in DB must not break public reads
+        const rawRow = db
+          .query<{ config_json: string }, [string]>('SELECT config_json FROM tournaments WHERE slug = ?')
+          .get('pincer-3')!;
+        const corruptedCfg = { ...JSON.parse(rawRow.config_json), publicResultsUrl: 42 };
+        db.query('UPDATE tournaments SET config_json = ? WHERE slug = ?').run(
+          JSON.stringify(corruptedCfg),
+          'pincer-3',
+        );
+        const pubWithCorruptedUrl = getPublicTournamentState(db, 'pincer-3');
+        expect(pubWithCorruptedUrl).not.toBeNull();
+        expect(pubWithCorruptedUrl!.publicResultsUrl).toBeUndefined();
+      } finally {
+        unsub();
+      }
+    } finally {
+      db.close();
+    }
+  });
+});

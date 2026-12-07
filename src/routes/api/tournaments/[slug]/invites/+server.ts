@@ -1,0 +1,49 @@
+import { json } from '@sveltejs/kit';
+import { AuthError, createInvite } from '../../../../../server/auth.ts';
+import { getDb, logAudit } from '../../../../../server/db.ts';
+import { getInviteBaseOrigin, handleApiError, readJsonBody } from '../../../../../server/http.ts';
+import { requireTournamentAccess } from '../../../../../server/tournaments.ts';
+import type { RequestHandler } from './$types';
+
+export const POST: RequestHandler = async ({ params, request, url, locals }) => {
+  try {
+    const db = getDb();
+    const tournament = requireTournamentAccess(db, params.slug, locals.user);
+    const body = await readJsonBody<{ email?: unknown; expiresInDays?: unknown }>(request);
+
+    if (body.email !== undefined && body.email !== null && typeof body.email !== 'string') {
+      throw new AuthError(400, 'invalid_email', 'Email must be a string');
+    }
+    let expiresInDays = 7;
+    if (body.expiresInDays !== undefined && body.expiresInDays !== null) {
+      if (typeof body.expiresInDays !== 'number') {
+        throw new AuthError(400, 'invalid_expiry', 'expiresInDays must be an integer');
+      }
+      expiresInDays = body.expiresInDays;
+    }
+
+    const email = typeof body.email === 'string' && body.email.trim() ? body.email.trim() : null;
+    const invite = createInvite(db, {
+      kind: 'co_td',
+      tournamentId: tournament.id,
+      email,
+      createdBy: locals.user!.id,
+      expiresInDays,
+    });
+    logAudit(db, tournament.id, locals.user!.id, 'co_td_invite_created', {
+      email,
+      expiresAt: invite.expiresAt,
+    });
+    const origin = getInviteBaseOrigin(request, url);
+    return json(
+      {
+        inviteUrl: `${origin}/invite?token=${encodeURIComponent(invite.token)}`,
+        token: invite.token,
+        expiresAt: invite.expiresAt,
+      },
+      { status: 201 },
+    );
+  } catch (err) {
+    return handleApiError(err);
+  }
+};

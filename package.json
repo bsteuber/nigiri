@@ -1,0 +1,35 @@
+{
+  "name": "nigiri",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/bsteuber/nigiri#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bsteuber/nigiri.git"
+  },
+  "scripts": {
+    "dev": "bun --bun vite dev",
+    "build": "bun --bun vite build",
+    "start": "bun build/index.js",
+    "test": "bun test",
+    "typecheck": "bunx svelte-kit sync && bunx svelte-check --tsconfig ./tsconfig.json && bunx tsc --noEmit",
+    "bench": "bun run bench/egc-scale.ts",
+    "create-invite": "bun run scripts/create-invite.ts"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-node": "^5.5.8",
+    "@sveltejs/kit": "^2.70.4",
+    "@sveltejs/vite-plugin-svelte": "^5.1.1",
+    "@types/bun": "latest",
+    "jsqr": "^1.4.0",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "^5.8.0",
+    "vite": "^6.4.6"
+  },
+  "dependencies": {
+    "uqr": "^0.1.3"
+  }
+}
