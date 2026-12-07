@@ -1653,19 +1653,24 @@
   .player-pill-clickable {
     cursor: pointer;
     transition: background-color 0.1s, border-color 0.1s;
+    -webkit-tap-highlight-color: transparent;
   }
-  .player-pill-clickable:hover {
-    background: var(--surface-subtle);
-    border-color: var(--border-strong);
+  .player-pill-clickable:focus:not(:focus-visible),
+  .player-pill-swap:focus:not(:focus-visible) {
+    outline: none;
+  }
+  .player-pill-clickable:focus-visible,
+  .player-pill-swap:focus-visible {
+    outline: 2px solid var(--win-accent);
+    outline-offset: 1px;
+  }
+  .player-pill-clickable:not(.player-pill-win):not(.player-pill-draw):active {
+    background: rgba(30, 64, 104, 0.1);
   }
   .player-pill-win {
     background: var(--win-bg);
     border-color: var(--win-border);
     color: var(--ink);
-  }
-  .player-pill-clickable.player-pill-win:hover {
-    background: #e1ecf7;
-    border-color: #9bb8d8;
   }
   .player-pill-default {
     border-style: dashed;
@@ -1680,16 +1685,29 @@
     border: 1px dashed var(--border-strong);
     background: var(--surface);
     transition: background-color 0.1s, border-color 0.1s;
-  }
-  .player-pill-swap:hover {
-    border-color: var(--ink);
-    background: var(--surface-subtle);
+    -webkit-tap-highlight-color: transparent;
   }
   .player-pill-swap.swap-selected {
     border-style: solid;
     border-color: var(--ink);
     background: var(--surface-subtle);
     box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.16);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .player-pill-clickable:not(.player-pill-win):not(.player-pill-draw):hover {
+      background: rgba(30, 64, 104, 0.06);
+    }
+    .player-pill-clickable.player-pill-win:hover {
+      background: #e1ecf7;
+      border-color: #9bb8d8;
+    }
+    .player-pill-clickable.player-pill-draw:hover {
+      border-color: #a1a1aa;
+    }
+    .player-pill-swap:not(.swap-selected):hover {
+      border-color: var(--ink);
+      background: var(--surface-subtle);
+    }
   }
   .p-name {
     font-weight: 400;
