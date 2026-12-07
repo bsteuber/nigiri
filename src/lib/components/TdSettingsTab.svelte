@@ -61,6 +61,13 @@
   let saving = $state(false);
   let feedback = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
 
+  // Co-TD Invites
+  let coTdEmail = $state('');
+  let createdInviteUrl = $state('');
+  let creatingInvite = $state(false);
+  let inviteError = $state('');
+  let copiedInvite = $state(false);
+
   const autoBarInfo = $derived.by(() => {
     let floorRank = tdState.tournament.config.macmahon.mmFloor;
     try {
@@ -250,260 +257,346 @@
       saving = false;
     }
   }
+
+  async function createCoTdLink(e: Event) {
+    e.preventDefault();
+    creatingInvite = true;
+    inviteError = '';
+    try {
+      const res = await apiJson<{ inviteUrl: string }>(
+        `/api/tournaments/${encodeURIComponent(slug)}/invites`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: coTdEmail.trim() || undefined }),
+        },
+      );
+      createdInviteUrl = res.inviteUrl;
+      coTdEmail = '';
+    } catch (err) {
+      inviteError = err instanceof Error ? err.message : String(err);
+    } finally {
+      creatingInvite = false;
+    }
+  }
+
+  async function copyInviteUrl() {
+    if (!createdInviteUrl) return;
+    try {
+      await navigator.clipboard.writeText(createdInviteUrl);
+      copiedInvite = true;
+      setTimeout(() => (copiedInvite = false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 </script>
 
-<form onsubmit={saveAll} class="settings-stack">
-  {#if feedback}
-    <div class="alert {feedback.kind === 'error' ? 'alert-error' : 'alert-success'}">
-      {feedback.text}
-    </div>
-  {/if}
+<div class="settings-root">
+  <form onsubmit={saveAll} class="settings-stack">
+    {#if feedback}
+      <div class="alert {feedback.kind === 'error' ? 'alert-error' : 'alert-success'}">
+        {feedback.text}
+      </div>
+    {/if}
 
-  <div class="card">
-    <div class="preset-row">
-      <label class="field" style="flex: 1">
-        <span>{t('preset', lang)}</span>
-        <select class="select" bind:value={preset}>
-          <option value="egf-macmahon">{t('presetEgfMm', lang)}</option>
-          <option value="classic-macmahon">{t('presetClassicMm', lang)}</option>
-          <option value="swiss">{t('presetSwiss', lang)}</option>
-        </select>
+    <div class="panel">
+      <div class="preset-row">
+        <label class="field" style="flex: 1">
+          <span>{t('preset', lang)}</span>
+          <select class="select" bind:value={preset}>
+            <option value="egf-macmahon">{t('presetEgfMm', lang)}</option>
+            <option value="classic-macmahon">{t('presetClassicMm', lang)}</option>
+            <option value="swiss">{t('presetSwiss', lang)}</option>
+          </select>
+        </label>
+        <button type="button" class="btn" disabled={saving} onclick={applyPresetDefaults}>
+          {t('applyPreset', lang)}
+        </button>
+      </div>
+
+      <div class="grid-3" style="margin-top: 14px">
+        <label class="field">
+          <span>{t('tournamentName', lang)}</span>
+          <input class="input" bind:value={name} required />
+        </label>
+        <label class="field">
+          <span>{t('location', lang)}</span>
+          <input class="input" bind:value={location} />
+        </label>
+        <label class="field">
+          <span>{t('country', lang)}</span>
+          <input class="input mono" bind:value={country} maxlength="2" />
+        </label>
+        <label class="field">
+          <span>{t('startDate', lang)}</span>
+          <input class="input" type="date" bind:value={startDate} />
+        </label>
+        <label class="field">
+          <span>{t('endDate', lang)}</span>
+          <input class="input" type="date" bind:value={endDate} />
+        </label>
+        <label class="field">
+          <span>{t('roundsCount', lang)}</span>
+          <input class="input mono" type="number" min="1" max="20" bind:value={totalRounds} />
+        </label>
+      </div>
+
+      <label class="field" style="margin-top: 12px">
+        <span>{t('publicResultsUrl', lang)}</span>
+        <input
+          class="input mono"
+          type="url"
+          bind:value={publicResultsUrl}
+          placeholder="https://…"
+        />
+        <small class="field-hint">{t('publicResultsUrlHint', lang)}</small>
       </label>
-      <button type="button" class="btn" disabled={saving} onclick={applyPresetDefaults}>
-        {t('applyPreset', lang)}
+
+      <label class="check-line">
+        <input type="checkbox" bind:checked={online} />
+        <span>{t('onlineTournament', lang)}</span>
+      </label>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <h3>{t('macmahonSection', lang)}</h3>
+        <label class="check-line" style="margin-top: 0; margin-bottom: 10px">
+          <input
+            type="checkbox"
+            bind:checked={autoBar}
+            onchange={() => {
+              if (!autoBar && !roundsStarted) {
+                mmBarStr = formatRank(autoBarInfo.mmBar);
+              }
+            }}
+          />
+          <span>{t('autoMmBar', lang)}</span>
+        </label>
+        <div class="grid-2">
+          <label class="field">
+            <span class="field-head">
+              <span>{t('mmBar', lang)}</span>
+              {#if barPreview}
+                <span class="bar-hint mono">
+                  {barPreview.count} {barPreview.count === 1 ? t('playerSingular', lang) : t('playerPlural', lang)} ({barPreview.rangeLabel})
+                </span>
+              {/if}
+            </span>
+            {#if autoBar}
+              <div class="auto-bar-readout mono">
+                <span>Auto → {barPreview ? barPreview.rankLabel : mmBarStr}</span>
+                {#if roundsStarted}
+                  <span class="auto-bar-badge">{t('autoBarFrozen', lang)}</span>
+                {:else if barPreview?.usedPreliminary}
+                  <span class="auto-bar-badge">{t('autoBarPreviewPrelim', lang)}</span>
+                {/if}
+              </div>
+            {:else}
+              <input class="input mono" bind:value={mmBarStr} />
+            {/if}
+          </label>
+          <label class="field">
+            <span>{t('mmFloor', lang)}</span>
+            <input class="input mono" bind:value={mmFloorStr} />
+          </label>
+        </div>
+        {#if autoBar && !roundsStarted && autoBarInfo.suggestSupergroup}
+          <p class="field-hint supergroup-hint">{t('autoBarSupergroupHint', lang)}</p>
+        {/if}
+        <label class="check-line">
+          <input type="checkbox" bind:checked={supergroupEnabled} />
+          <span>{t('enableSupergroup', lang)}</span>
+        </label>
+        <label class="check-line">
+          <input type="checkbox" bind:checked={pairByRating} />
+          <span>{t('pairByRating', lang)}</span>
+        </label>
+      </div>
+
+      <div class="panel">
+        <h3>{t('handicapSection', lang)}</h3>
+        <div class="grid-3">
+          <label class="field">
+            <span>{t('hdRankThreshold', lang)}</span>
+            <input class="input mono" bind:value={hdRankThresholdStr} />
+          </label>
+          <label class="field">
+            <span>{t('hdCorrection', lang)}</span>
+            <input class="input mono" type="number" min="0" max="9" bind:value={hdCorrection} />
+          </label>
+          <label class="field">
+            <span>{t('hdCeiling', lang)}</span>
+            <input class="input mono" type="number" min="0" max="9" bind:value={hdCeiling} />
+          </label>
+          <label class="field">
+            <span>{t('evenKomi', lang)}</span>
+            <input class="input mono" type="number" step="0.5" min="-100" max="100" bind:value={evenKomi} />
+          </label>
+          <label class="field">
+            <span>{t('handicapKomi', lang)}</span>
+            <input class="input mono" type="number" step="0.5" min="-100" max="100" bind:value={handicapKomi} />
+          </label>
+        </div>
+        <label class="check-line">
+          <input type="checkbox" bind:checked={hdUseMms} />
+          <span>{t('useMmsHandicap', lang)}</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel">
+        <h3>{t('timeSection', lang)}</h3>
+        <div class="grid-2">
+          <label class="field">
+            <span>{t('timeType', lang)}</span>
+            <select class="select" bind:value={timeType}>
+              <option value="fischer">Fischer</option>
+              <option value="japanese">Japanese Byoyomi</option>
+              <option value="canadian">Canadian Byoyomi</option>
+              <option value="sudden_death">Sudden Death</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>{t('mainTimeMin', lang)}</span>
+            <input class="input mono" type="number" min="1" bind:value={mainTimeMin} />
+          </label>
+          {#if timeType === 'fischer'}
+            <label class="field">
+              <span>{t('incrementSec', lang)}</span>
+              <input class="input mono" type="number" min="0" bind:value={incrementSeconds} />
+            </label>
+          {:else if timeType === 'japanese'}
+            <label class="field">
+              <span>{t('byoyomiSec', lang)}</span>
+              <input class="input mono" type="number" min="1" bind:value={byoyomiSeconds} />
+            </label>
+            <label class="field">
+              <span>{t('periods', lang)}</span>
+              <input class="input mono" type="number" min="1" bind:value={periods} />
+            </label>
+          {:else if timeType === 'canadian'}
+            <label class="field">
+              <span>{t('byoyomiSec', lang)}</span>
+              <input class="input mono" type="number" min="1" bind:value={byoyomiSeconds} />
+            </label>
+            <label class="field">
+              <span>{t('stones', lang)}</span>
+              <input class="input mono" type="number" min="1" bind:value={stones} />
+            </label>
+          {/if}
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>{t('tiebreaksSection', lang)}</h3>
+        <div class="grid-2">
+          <label class="field">
+            <span>#1</span>
+            <select class="select" bind:value={crit1}>
+              {#each ALL_CRITERIA.filter((c) => c !== 'NONE') as c}
+                <option value={c}>{criterionLabel(c, lang)}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="field">
+            <span>#2</span>
+            <select class="select" bind:value={crit2}>
+              {#each ALL_CRITERIA as c}
+                <option value={c}>{criterionLabel(c, lang)}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="field">
+            <span>#3</span>
+            <select class="select" bind:value={crit3}>
+              {#each ALL_CRITERIA as c}
+                <option value={c}>{criterionLabel(c, lang)}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="field">
+            <span>#4</span>
+            <select class="select" bind:value={crit4}>
+              {#each ALL_CRITERIA as c}
+                <option value={c}>{criterionLabel(c, lang)}</option>
+              {/each}
+            </select>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <button type="submit" class="btn btn-primary" disabled={saving}>
+        {t('saveSettings', lang)}
       </button>
     </div>
+  </form>
 
-    <div class="grid-3" style="margin-top: 14px">
-      <label class="field">
-        <span>{t('tournamentName', lang)}</span>
-        <input class="input" bind:value={name} required />
-      </label>
-      <label class="field">
-        <span>{t('location', lang)}</span>
-        <input class="input" bind:value={location} />
-      </label>
-      <label class="field">
-        <span>{t('country', lang)}</span>
-        <input class="input mono" bind:value={country} maxlength="2" />
-      </label>
-      <label class="field">
-        <span>{t('startDate', lang)}</span>
-        <input class="input" type="date" bind:value={startDate} />
-      </label>
-      <label class="field">
-        <span>{t('endDate', lang)}</span>
-        <input class="input" type="date" bind:value={endDate} />
-      </label>
-      <label class="field">
-        <span>{t('roundsCount', lang)}</span>
-        <input class="input mono" type="number" min="1" max="20" bind:value={totalRounds} />
-      </label>
-    </div>
+  <!-- Tournament Directors & Co-TD Invites -->
+  <div class="panel">
+    <h3>{t('directorsList', lang)}</h3>
+    <ul class="dir-list">
+      {#each tdState.directors as d}
+        <li>
+          <strong>{d.name}</strong> <span class="muted">({d.email})</span>
+          <span class="badge badge-muted">{d.role}</span>
+        </li>
+      {/each}
+    </ul>
 
-    <label class="field" style="margin-top: 12px">
-      <span>{t('publicResultsUrl', lang)}</span>
-      <input
-        class="input mono"
-        type="url"
-        bind:value={publicResultsUrl}
-        placeholder="https://…"
-      />
-      <small class="field-hint">{t('publicResultsUrlHint', lang)}</small>
-    </label>
-
-    <label class="check-line">
-      <input type="checkbox" bind:checked={online} />
-      <span>{t('onlineTournament', lang)}</span>
-    </label>
-  </div>
-
-  <div class="grid-2">
-    <div class="card">
-      <h3>{t('macmahonSection', lang)}</h3>
-      <label class="check-line" style="margin-top: 0; margin-bottom: 10px">
-        <input
-          type="checkbox"
-          bind:checked={autoBar}
-          onchange={() => {
-            if (!autoBar && !roundsStarted) {
-              mmBarStr = formatRank(autoBarInfo.mmBar);
-            }
-          }}
-        />
-        <span>{t('autoMmBar', lang)}</span>
-      </label>
-      <div class="grid-2">
-        <label class="field">
-          <span class="field-head">
-            <span>{t('mmBar', lang)}</span>
-            {#if barPreview}
-              <span class="bar-hint mono">
-                {barPreview.count} {barPreview.count === 1 ? t('playerSingular', lang) : t('playerPlural', lang)} ({barPreview.rangeLabel})
-              </span>
-            {/if}
-          </span>
-          {#if autoBar}
-            <div class="auto-bar-readout mono">
-              <span>Auto → {barPreview ? barPreview.rankLabel : mmBarStr}</span>
-              {#if roundsStarted}
-                <span class="auto-bar-badge">{t('autoBarFrozen', lang)}</span>
-              {:else if barPreview?.usedPreliminary}
-                <span class="auto-bar-badge">{t('autoBarPreviewPrelim', lang)}</span>
-              {/if}
-            </div>
-          {:else}
-            <input class="input mono" bind:value={mmBarStr} />
-          {/if}
-        </label>
-        <label class="field">
-          <span>{t('mmFloor', lang)}</span>
-          <input class="input mono" bind:value={mmFloorStr} />
-        </label>
-      </div>
-      {#if autoBar && !roundsStarted && autoBarInfo.suggestSupergroup}
-        <p class="field-hint supergroup-hint">{t('autoBarSupergroupHint', lang)}</p>
+    <div class="invite-block">
+      <h4>{t('coTdInviteHeading', lang)}</h4>
+      {#if inviteError}
+        <div class="alert alert-error" style="margin-bottom: 8px">{inviteError}</div>
       {/if}
-      <label class="check-line">
-        <input type="checkbox" bind:checked={supergroupEnabled} />
-        <span>{t('enableSupergroup', lang)}</span>
-      </label>
-      <label class="check-line">
-        <input type="checkbox" bind:checked={pairByRating} />
-        <span>{t('pairByRating', lang)}</span>
-      </label>
-    </div>
+      <form onsubmit={createCoTdLink} class="invite-form">
+        <input
+          class="input"
+          type="email"
+          bind:value={coTdEmail}
+          placeholder="{t('email', lang)} (optional)"
+        />
+        <button type="submit" class="btn btn-sm" disabled={creatingInvite}>
+          {t('createCoTdInvite', lang)}
+        </button>
+      </form>
 
-    <div class="card">
-      <h3>{t('handicapSection', lang)}</h3>
-      <div class="grid-3">
-        <label class="field">
-          <span>{t('hdRankThreshold', lang)}</span>
-          <input class="input mono" bind:value={hdRankThresholdStr} />
-        </label>
-        <label class="field">
-          <span>{t('hdCorrection', lang)}</span>
-          <input class="input mono" type="number" min="0" max="9" bind:value={hdCorrection} />
-        </label>
-        <label class="field">
-          <span>{t('hdCeiling', lang)}</span>
-          <input class="input mono" type="number" min="0" max="9" bind:value={hdCeiling} />
-        </label>
-        <label class="field">
-          <span>{t('evenKomi', lang)}</span>
-          <input class="input mono" type="number" step="0.5" min="-100" max="100" bind:value={evenKomi} />
-        </label>
-        <label class="field">
-          <span>{t('handicapKomi', lang)}</span>
-          <input class="input mono" type="number" step="0.5" min="-100" max="100" bind:value={handicapKomi} />
-        </label>
-      </div>
-      <label class="check-line">
-        <input type="checkbox" bind:checked={hdUseMms} />
-        <span>{t('useMmsHandicap', lang)}</span>
-      </label>
+      {#if createdInviteUrl}
+        <div class="copy-row">
+          <input class="input mono" readonly value={createdInviteUrl} />
+          <button type="button" class="btn btn-sm" onclick={copyInviteUrl}>
+            {copiedInvite ? t('copied', lang) : t('copy', lang)}
+          </button>
+        </div>
+      {/if}
     </div>
   </div>
-
-  <div class="grid-2">
-    <div class="card">
-      <h3>{t('timeSection', lang)}</h3>
-      <div class="grid-2">
-        <label class="field">
-          <span>{t('timeType', lang)}</span>
-          <select class="select" bind:value={timeType}>
-            <option value="fischer">Fischer</option>
-            <option value="japanese">Japanese Byoyomi</option>
-            <option value="canadian">Canadian Byoyomi</option>
-            <option value="sudden_death">Sudden Death</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>{t('mainTimeMin', lang)}</span>
-          <input class="input mono" type="number" min="1" bind:value={mainTimeMin} />
-        </label>
-        {#if timeType === 'fischer'}
-          <label class="field">
-            <span>{t('incrementSec', lang)}</span>
-            <input class="input mono" type="number" min="0" bind:value={incrementSeconds} />
-          </label>
-        {:else if timeType === 'japanese'}
-          <label class="field">
-            <span>{t('byoyomiSec', lang)}</span>
-            <input class="input mono" type="number" min="1" bind:value={byoyomiSeconds} />
-          </label>
-          <label class="field">
-            <span>{t('periods', lang)}</span>
-            <input class="input mono" type="number" min="1" bind:value={periods} />
-          </label>
-        {:else if timeType === 'canadian'}
-          <label class="field">
-            <span>{t('byoyomiSec', lang)}</span>
-            <input class="input mono" type="number" min="1" bind:value={byoyomiSeconds} />
-          </label>
-          <label class="field">
-            <span>{t('stones', lang)}</span>
-            <input class="input mono" type="number" min="1" bind:value={stones} />
-          </label>
-        {/if}
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>{t('tiebreaksSection', lang)}</h3>
-      <div class="grid-2">
-        <label class="field">
-          <span>#1</span>
-          <select class="select" bind:value={crit1}>
-            {#each ALL_CRITERIA.filter((c) => c !== 'NONE') as c}
-              <option value={c}>{criterionLabel(c, lang)}</option>
-            {/each}
-          </select>
-        </label>
-        <label class="field">
-          <span>#2</span>
-          <select class="select" bind:value={crit2}>
-            {#each ALL_CRITERIA as c}
-              <option value={c}>{criterionLabel(c, lang)}</option>
-            {/each}
-          </select>
-        </label>
-        <label class="field">
-          <span>#3</span>
-          <select class="select" bind:value={crit3}>
-            {#each ALL_CRITERIA as c}
-              <option value={c}>{criterionLabel(c, lang)}</option>
-            {/each}
-          </select>
-        </label>
-        <label class="field">
-          <span>#4</span>
-          <select class="select" bind:value={crit4}>
-            {#each ALL_CRITERIA as c}
-              <option value={c}>{criterionLabel(c, lang)}</option>
-            {/each}
-          </select>
-        </label>
-      </div>
-    </div>
-  </div>
-
-  <div>
-    <button type="submit" class="btn btn-primary" disabled={saving}>
-      {t('saveSettings', lang)}
-    </button>
-  </div>
-</form>
+</div>
 
 <style>
+  .settings-root,
   .settings-stack {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
+  }
+  .panel {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 14px 16px;
+    background: var(--surface);
   }
   h3 {
-    margin: 0 0 12px;
-    font-size: 16px;
+    margin: 0 0 10px;
+    font-size: 15px;
+  }
+  h4 {
+    margin: 0 0 8px;
+    font-size: 13.5px;
+    color: var(--ink-muted);
   }
   .preset-row {
     display: flex;
@@ -583,5 +676,35 @@
     gap: 8px;
     margin-top: 12px;
     font-size: 14px;
+  }
+  .dir-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 14px;
+  }
+  .invite-block {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  .invite-form {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .invite-form .input {
+    flex: 1;
+    min-width: 180px;
+  }
+  .copy-row {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .muted {
+    color: var(--ink-muted);
   }
 </style>

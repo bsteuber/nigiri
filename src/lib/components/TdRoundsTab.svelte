@@ -13,12 +13,14 @@
     state: tdState,
     lang,
     offlineQueue,
+    selectedRoundNum = $bindable(0),
     onRefresh,
     onOptimisticGameResult,
   }: {
     state: FullTdTournamentState;
     lang: Lang;
     offlineQueue: ReturnType<typeof createOfflineQueue>;
+    selectedRoundNum?: number;
     onRefresh: () => Promise<void>;
     onOptimisticGameResult: (gameId: string, result: GameResult, version?: number) => void;
   } = $props();
@@ -27,8 +29,17 @@
   const maxRound = $derived(tdState.rounds.reduce((m, r) => Math.max(m, r.roundNumber), 0));
   const hasDraft = $derived(tdState.rounds.some((r) => r.status === 'draft'));
 
-  let selectedRoundNum = $state(0);
+  let pendingSelectedRound = $state<number | null>(null);
+
   $effect(() => {
+    if (
+      pendingSelectedRound !== null &&
+      tdState.rounds.some((r) => r.roundNumber === pendingSelectedRound)
+    ) {
+      selectedRoundNum = pendingSelectedRound;
+      pendingSelectedRound = null;
+      return;
+    }
     if (selectedRoundNum === 0 || !tdState.rounds.some((r) => r.roundNumber === selectedRoundNum)) {
       selectedRoundNum = maxRound;
     }
@@ -37,6 +48,7 @@
   const activeRound = $derived(
     tdState.rounds.find((r) => r.roundNumber === selectedRoundNum) ?? null,
   );
+  const isDraft = $derived(activeRound?.status === 'draft');
 
   const playerMap = $derived.by(() => {
     const map = new Map<string, StoredPlayer>();
@@ -46,25 +58,36 @@
 
   let busy = $state(false);
   let feedback = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
+  let searchQuery = $state('');
+
+  // Explicit swap mode in draft rounds
+  let swapMode = $state(false);
   let swapSource = $state<{ gameId: string; seat: 'white' | 'black'; name: string } | null>(null);
   let manualByeSelection = $state('');
 
-  // Compact popover state for rare results (fixed-positioned so table scroll never clips it)
-  let openMenu = $state<{
-    gameId: string;
-    top: number;
-    left: number;
-  } | null>(null);
-  let menuTriggerEl: HTMLElement | null = null;
-  let menuEl = $state<HTMLDivElement | null>(null);
+  // Fixed-positioned popovers (table scroll never clips them)
+  let openResultMenu = $state<{ gameId: string; top: number; left: number } | null>(null);
+  let openHcMenu = $state<{ gameId: string; top: number; left: number } | null>(null);
+  let openRoundMenu = $state<{ top: number; left: number } | null>(null);
 
-  // Per-game save serialization so rapid result corrections (e.g. W -> B) never self-conflict on stale version
+  let menuTriggerEl: HTMLElement | null = null;
+  let resultMenuEl = $state<HTMLDivElement | null>(null);
+  let hcMenuEl = $state<HTMLDivElement | null>(null);
+  let roundMenuEl = $state<HTMLDivElement | null>(null);
+
+  // Per-game save serialization so rapid result clicks never self-conflict on stale version
   const inFlightGames = new Set<string>();
   const pendingResultByGame = new Map<string, GameResult>();
 
-  const openMenuGame = $derived(
-    openMenu && activeRound
-      ? activeRound.games.find((g) => g.id === openMenu!.gameId) ?? null
+  const openResultGame = $derived(
+    openResultMenu && activeRound
+      ? activeRound.games.find((g) => g.id === openResultMenu!.gameId) ?? null
+      : null,
+  );
+
+  const openHcGame = $derived(
+    openHcMenu && activeRound
+      ? activeRound.games.find((g) => g.id === openHcMenu!.gameId) ?? null
       : null,
   );
 
@@ -76,6 +99,49 @@
         (p.participatingRounds === undefined ||
           p.participatingRounds.includes(activeRound.roundNumber)),
     );
+  });
+
+  const canAssignManualBye = $derived(
+    Boolean(isDraft && activeConfirmedForRound.length % 2 === 1),
+  );
+  const canUndoActiveRound = $derived(Boolean(activeRound && activeRound.roundNumber === maxRound));
+  const hasRoundMenuActions = $derived(
+    isDraft ? canAssignManualBye || canUndoActiveRound : canUndoActiveRound,
+  );
+
+  const normalizedQuery = $derived(searchQuery.trim().toLowerCase());
+
+  function getPlayer(id: string | null): StoredPlayer | null {
+    if (!id) return null;
+    return playerMap.get(id) ?? null;
+  }
+
+  function matchesQuery(id: string | null, q: string): boolean {
+    if (!id || !q) return false;
+    const p = playerMap.get(id);
+    if (!p) return false;
+    const full = `${p.lastName} ${p.firstName} ${p.firstName} ${p.lastName} ${p.club}`.toLowerCase();
+    return full.includes(q);
+  }
+
+  const visibleGames = $derived.by(() => {
+    if (!activeRound) return [];
+    if (!normalizedQuery) return activeRound.games;
+    return activeRound.games.filter(
+      (g) => matchesQuery(g.whiteId, normalizedQuery) || matchesQuery(g.blackId, normalizedQuery),
+    );
+  });
+
+  const resultsProgress = $derived.by(() => {
+    if (!activeRound) return { recorded: 0, total: 0 };
+    let recorded = 0;
+    let total = 0;
+    for (const g of activeRound.games) {
+      if (g.blackId === null) continue;
+      total += 1;
+      if (g.result !== 'unknown') recorded += 1;
+    }
+    return { recorded, total };
   });
 
   const preRoundTopGroup = $derived.by(() => {
@@ -120,10 +186,29 @@
     return p ? `${p.lastName} ${p.firstName}`.trim() : id;
   }
 
-  function pRank(id: string | null): string {
-    if (!id) return '';
-    const p = playerMap.get(id);
-    return p ? formatRank(p.rank) : '';
+  function isWhiteWinner(g: StoredGame): boolean {
+    return (
+      g.blackId !== null &&
+      (g.result === 'white' || g.result === 'white_by_default' || g.result === 'both_win')
+    );
+  }
+
+  function isBlackWinner(g: StoredGame): boolean {
+    return (
+      g.blackId !== null &&
+      (g.result === 'black' || g.result === 'black_by_default' || g.result === 'both_win')
+    );
+  }
+
+  function isDefaultWin(g: StoredGame, side: 'white' | 'black'): boolean {
+    if (g.blackId === null) return false;
+    return side === 'white'
+      ? g.result === 'white_by_default'
+      : g.result === 'black_by_default';
+  }
+
+  function isDraw(g: StoredGame): boolean {
+    return g.blackId !== null && g.result === 'jigo';
   }
 
   function rareResultShort(result: GameResult): string | null {
@@ -143,67 +228,191 @@
     }
   }
 
-  async function toggleMoreMenu(e: MouseEvent, game: StoredGame) {
-    e.stopPropagation();
-    if (openMenu?.gameId === game.id) {
-      closeMenu(true);
-      return;
-    }
-    const btn = e.currentTarget as HTMLElement;
-    menuTriggerEl = btn;
-    const rect = btn.getBoundingClientRect();
-    const menuWidth = 200;
-    const menuHeight = 200;
+  function computePopoverPos(rect: DOMRect, width: number, height: number) {
     const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1200;
     const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
-
-    const left = Math.max(8, Math.min(rect.right - menuWidth, viewportW - menuWidth - 8));
+    const left = Math.max(8, Math.min(rect.right - width, viewportW - width - 8));
     const spaceBelow = viewportH - rect.bottom;
-    const top =
-      spaceBelow >= menuHeight + 8 ? rect.bottom + 4 : Math.max(8, rect.top - menuHeight - 4);
-    openMenu = { gameId: game.id, top, left };
-    await tick();
-    menuEl?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    const top = spaceBelow >= height + 8 ? rect.bottom + 4 : Math.max(8, rect.top - height - 4);
+    return { top, left };
   }
 
-  function closeMenu(restoreFocus = false) {
+  function closeAllMenus(restoreFocus = false) {
     const trigger = menuTriggerEl;
-    openMenu = null;
+    openResultMenu = null;
+    openHcMenu = null;
+    openRoundMenu = null;
     if (restoreFocus && trigger && trigger.isConnected) {
       trigger.focus();
     }
     menuTriggerEl = null;
   }
 
+  function exitSwapMode() {
+    swapMode = false;
+    swapSource = null;
+  }
+
+  function toggleSwapMode() {
+    closeAllMenus();
+    if (swapMode) {
+      exitSwapMode();
+    } else {
+      swapMode = true;
+      swapSource = null;
+    }
+  }
+
+  async function toggleResultMenu(e: MouseEvent, game: StoredGame) {
+    e.stopPropagation();
+    if (openResultMenu?.gameId === game.id) {
+      closeAllMenus(true);
+      return;
+    }
+    closeAllMenus();
+    const btn = e.currentTarget as HTMLElement;
+    menuTriggerEl = btn;
+    const pos = computePopoverPos(btn.getBoundingClientRect(), 200, 204);
+    openResultMenu = { gameId: game.id, ...pos };
+    await tick();
+    resultMenuEl?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+  }
+
+  async function toggleHcMenu(e: MouseEvent, game: StoredGame) {
+    e.stopPropagation();
+    if (openHcMenu?.gameId === game.id) {
+      closeAllMenus(true);
+      return;
+    }
+    closeAllMenus();
+    const btn = e.currentTarget as HTMLElement;
+    menuTriggerEl = btn;
+    const pos = computePopoverPos(btn.getBoundingClientRect(), 184, 168);
+    openHcMenu = { gameId: game.id, ...pos };
+    await tick();
+    hcMenuEl?.querySelector<HTMLButtonElement>('button')?.focus();
+  }
+
+  async function toggleRoundMenu(e: MouseEvent) {
+    e.stopPropagation();
+    if (openRoundMenu) {
+      closeAllMenus(true);
+      return;
+    }
+    closeAllMenus();
+    const btn = e.currentTarget as HTMLElement;
+    menuTriggerEl = btn;
+    const height = canAssignManualBye ? 168 : 64;
+    const width = canAssignManualBye ? 250 : 210;
+    const pos = computePopoverPos(btn.getBoundingClientRect(), width, height);
+    openRoundMenu = pos;
+    await tick();
+    roundMenuEl?.querySelector<HTMLElement>('select, button')?.focus();
+  }
+
   $effect(() => {
-    if (!openMenu || typeof window === 'undefined') return;
+    const anyMenuOpen = Boolean(openResultMenu || openHcMenu || openRoundMenu);
+    if ((!anyMenuOpen && !swapMode) || typeof window === 'undefined') return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeMenu(true);
+      if (e.key === 'Escape') {
+        if (anyMenuOpen) {
+          closeAllMenus(true);
+        } else if (swapMode) {
+          exitSwapMode();
+        }
+      }
     };
-    const onPointer = () => closeMenu(false);
-    const onScroll = () => closeMenu(false);
+    const onPointer = () => {
+      if (anyMenuOpen) closeAllMenus(false);
+    };
+    const onScroll = (e: Event) => {
+      if (!anyMenuOpen) return;
+      const target = e.target;
+      if (
+        target instanceof Node &&
+        ((resultMenuEl && resultMenuEl.contains(target)) ||
+          (hcMenuEl && hcMenuEl.contains(target)) ||
+          (roundMenuEl && roundMenuEl.contains(target)))
+      ) {
+        return;
+      }
+      closeAllMenus(false);
+    };
+    const onResize = () => {
+      if (anyMenuOpen) closeAllMenus(false);
+    };
     window.addEventListener('keydown', onKey);
     window.addEventListener('click', onPointer);
     window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onScroll);
+    window.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('click', onPointer);
       window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onScroll);
+      window.removeEventListener('resize', onResize);
     };
+  });
+
+  function handleMenuKeydown(e: KeyboardEvent, container: HTMLElement | null) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeAllMenus(true);
+      return;
+    }
+    if (!container) return;
+    const items = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)',
+      ),
+    );
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      items[(currentIdx + 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      items[(currentIdx - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  }
+
+  function handlePopoverFocusOut(e: FocusEvent) {
+    const container = e.currentTarget as HTMLElement | null;
+    const next = e.relatedTarget;
+    if (
+      container &&
+      next instanceof Node &&
+      !container.contains(next) &&
+      !(menuTriggerEl && menuTriggerEl.contains(next))
+    ) {
+      closeAllMenus(false);
+    }
+  }
+
+  // Exit swap mode if round leaves draft
+  $effect(() => {
+    if (!isDraft && swapMode) {
+      exitSwapMode();
+    }
   });
 
   async function generateNextRound() {
     busy = true;
     feedback = null;
+    closeAllMenus();
     try {
       const res = await apiJson<{ round: { roundNumber: number } }>(
         `/api/tournaments/${encodeURIComponent(slug)}/rounds`,
         { method: 'POST', body: JSON.stringify({}) },
       );
-      selectedRoundNum = res.round.roundNumber;
-      swapSource = null;
+      pendingSelectedRound = res.round.roundNumber;
+      exitSwapMode();
       await onRefresh();
     } catch (err) {
       feedback = { kind: 'error', text: err instanceof Error ? err.message : String(err) };
@@ -216,6 +425,7 @@
     if (!activeRound) return;
     busy = true;
     feedback = null;
+    closeAllMenus();
     try {
       await apiJson(
         `/api/tournaments/${encodeURIComponent(slug)}/rounds/${activeRound.roundNumber}/publish`,
@@ -227,7 +437,7 @@
           }),
         },
       );
-      swapSource = null;
+      exitSwapMode();
       feedback = {
         kind: 'success',
         text: `${t('round', lang)} ${activeRound.roundNumber} · ${t('published', lang)}`,
@@ -245,6 +455,7 @@
     if (!activeRound) return;
     busy = true;
     feedback = null;
+    closeAllMenus();
     try {
       await apiJson(
         `/api/tournaments/${encodeURIComponent(slug)}/rounds/${activeRound.roundNumber}/repair`,
@@ -256,7 +467,7 @@
           }),
         },
       );
-      swapSource = null;
+      exitSwapMode();
       await onRefresh();
     } catch (err) {
       feedback = { kind: 'error', text: err instanceof Error ? err.message : String(err) };
@@ -270,6 +481,7 @@
     if (!activeRound || !manualByeSelection) return;
     busy = true;
     feedback = null;
+    closeAllMenus();
     try {
       await apiJson(
         `/api/tournaments/${encodeURIComponent(slug)}/rounds/${activeRound.roundNumber}/bye`,
@@ -283,7 +495,7 @@
         },
       );
       manualByeSelection = '';
-      swapSource = null;
+      exitSwapMode();
       await onRefresh();
     } catch (err) {
       feedback = { kind: 'error', text: err instanceof Error ? err.message : String(err) };
@@ -295,17 +507,19 @@
 
   async function undoActiveRound() {
     if (!activeRound) return;
+    closeAllMenus();
     if (typeof window !== 'undefined' && !window.confirm(t('confirmUndoRound', lang))) return;
     busy = true;
     feedback = null;
     try {
+      const removedRoundNumber = activeRound.roundNumber;
       await apiJson(
-        `/api/tournaments/${encodeURIComponent(slug)}/rounds/${activeRound.roundNumber}?drawId=${encodeURIComponent(activeRound.drawId)}&version=${activeRound.version}`,
+        `/api/tournaments/${encodeURIComponent(slug)}/rounds/${removedRoundNumber}?drawId=${encodeURIComponent(activeRound.drawId)}&version=${activeRound.version}`,
         { method: 'DELETE' },
       );
-      swapSource = null;
-      selectedRoundNum = Math.max(0, activeRound.roundNumber - 1);
+      exitSwapMode();
       await onRefresh();
+      selectedRoundNum = Math.max(0, removedRoundNumber - 1);
     } catch (err) {
       feedback = { kind: 'error', text: err instanceof Error ? err.message : String(err) };
       await onRefresh();
@@ -314,8 +528,8 @@
     }
   }
 
-  async function handleSeatClick(game: StoredGame, seat: 'white' | 'black') {
-    if (!activeRound || activeRound.status !== 'draft') return;
+  async function handleSwapSeatClick(game: StoredGame, seat: 'white' | 'black') {
+    if (!activeRound || activeRound.status !== 'draft' || !swapMode) return;
     const pid = seat === 'white' ? game.whiteId : game.blackId;
     if (!pid) return;
 
@@ -345,7 +559,7 @@
           }),
         },
       );
-      swapSource = null;
+      exitSwapMode();
       await onRefresh();
     } catch (err) {
       feedback = { kind: 'error', text: err instanceof Error ? err.message : String(err) };
@@ -371,14 +585,20 @@
     }
   }
 
+  function handleWinnerClick(game: StoredGame, side: 'white' | 'black') {
+    if (game.blackId === null || isDraft) return;
+    const isAlreadyWinner = side === 'white' ? isWhiteWinner(game) : isBlackWinner(game);
+    const nextResult: GameResult = isAlreadyWinner ? 'unknown' : side;
+    void setResult(game, nextResult);
+  }
+
   async function setResult(game: StoredGame, result: GameResult, restoreMenuFocus = false) {
-    closeMenu(restoreMenuFocus);
+    closeAllMenus(restoreMenuFocus);
     onOptimisticGameResult(game.id, result);
 
     const formatLabel = (r: GameResult) =>
       `R${game.round} B${game.table}: ${pName(game.whiteId)} vs ${pName(game.blackId)} → ${r}`;
 
-    // If a conflict is already visible for this board, update it synchronously so Force Mine always sends the latest click
     if (offlineQueue.updateActiveGameConflict(game.id, result, formatLabel(result))) {
       return;
     }
@@ -427,7 +647,6 @@
             pendingResultByGame.delete(game.id);
           }
         } else if (res.queued) {
-          // Offline queue coalesces repeated edits to the same game URL with editRevision
           if (pendingResultByGame.has(game.id)) {
             nextResult = pendingResultByGame.get(game.id);
             pendingResultByGame.delete(game.id);
@@ -473,51 +692,18 @@
     </div>
   {/if}
 
-  <!-- Round Switcher & Generate Bar -->
-  <div class="card round-bar">
-    <div class="round-tabs">
-      {#each tdState.rounds as r}
-        <button
-          type="button"
-          class="round-tab"
-          class:active={r.roundNumber === selectedRoundNum}
-          onclick={() => {
-            selectedRoundNum = r.roundNumber;
-            swapSource = null;
-            closeMenu();
-          }}
-        >
-          <span>{t('round', lang)} {r.roundNumber}</span>
-          <span class="dot {r.status === 'published' ? 'dot-green' : 'dot-amber'}"></span>
-        </button>
-      {/each}
-    </div>
-
-    <div class="round-bar-actions">
-      {#if !hasDraft && maxRound < tdState.tournament.config.totalRounds}
-        <button type="button" class="btn btn-primary" disabled={busy} onclick={generateNextRound}>
-          + {t('generateRound', lang)} {maxRound + 1}
-        </button>
-      {/if}
-      {#if activeRound}
-        <a
-          href="/t/{slug}/print/pairings/{activeRound.roundNumber}?autoprint=1"
-          target="_blank"
-          rel="noopener"
-          class="btn btn-sm"
-        >{t('printPairings', lang)}</a>
-      {/if}
-      <a href="/t/{slug}/print/walllist?autoprint=1" target="_blank" rel="noopener" class="btn btn-sm">
-        {t('printWalllist', lang)}
-      </a>
-    </div>
-  </div>
-
   {#if !activeRound}
-    <div class="card pre-round-card">
-      <div class="muted">{t('noRoundsYet', lang)}</div>
+    <div class="pre-round-box">
+      <div class="pre-round-top">
+        <div class="muted">{t('noRoundsYet', lang)}</div>
+        {#if !hasDraft && maxRound < tdState.tournament.config.totalRounds}
+          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onclick={generateNextRound}>
+            + {t('generateRound', lang)} 1
+          </button>
+        {/if}
+      </div>
       {#if preRoundTopGroup}
-        <div class="pre-round-bar mono">
+        <div class="pre-round-bar">
           <strong>{t('topGroupSummary', lang)}{preRoundTopGroup.isAuto ? ' (Auto)' : ''}:</strong>
           <span>
             {preRoundTopGroup.barLabel} · {preRoundTopGroup.count} {preRoundTopGroup.count === 1 ? t('playerSingular', lang) : t('playerPlural', lang)} ({preRoundTopGroup.range})
@@ -532,74 +718,129 @@
       {/if}
     </div>
   {:else}
-    <!-- Sharp Draft vs Published Status Bar -->
-    {#if activeRound.status === 'draft'}
-      <div class="draft-status-bar">
-        <div class="draft-status-left">
-          <span class="badge badge-amber">{t('draft', lang)}</span>
-          <span class="status-text">
-            {t('round', lang)} {activeRound.roundNumber} — {t('draftHidden', lang)}
-          </span>
-        </div>
-        <button type="button" class="btn btn-success btn-sm" disabled={busy} onclick={publishActiveRound}>
-          {t('publishRound', lang)} {activeRound.roundNumber}
-        </button>
+    <!-- Round Pills + Search Toolbar (mirrors Public View) -->
+    <div class="pairings-toolbar">
+      <div class="round-pills">
+        {#each tdState.rounds as r}
+          <button
+            type="button"
+            class="round-pill"
+            class:active={r.roundNumber === selectedRoundNum}
+            onclick={() => {
+              pendingSelectedRound = null;
+              selectedRoundNum = r.roundNumber;
+              exitSwapMode();
+              closeAllMenus();
+            }}
+          >
+            <span>{t('round', lang)} {r.roundNumber}</span>
+            {#if r.status === 'draft'}
+              <span class="dot-amber" aria-label={t('draft', lang)}></span>
+            {/if}
+          </button>
+        {/each}
+        {#if !hasDraft && maxRound < tdState.tournament.config.totalRounds}
+          <button
+            type="button"
+            class="round-pill round-pill-add"
+            disabled={busy}
+            onclick={generateNextRound}
+          >+ {t('round', lang)} {maxRound + 1}</button>
+        {/if}
       </div>
 
-      <!-- Compact Draft Controls Bar -->
-      <div class="card draft-controls">
-        <div class="draft-left">
-          <span class="muted small">
-            {#if swapSource}
-              <strong>{t('selectedForSwap', lang)}:</strong> {swapSource.name}
-            {:else}
-              {t('swapModeHint', lang)}
-            {/if}
+      <div class="toolbar-right">
+        {#if !isDraft && resultsProgress.total > 0}
+          <span class="results-progress">
+            {resultsProgress.recorded} / {resultsProgress.total} {t('resultsCountLabel', lang)}
           </span>
-          {#if swapSource}
-            <button type="button" class="btn btn-sm" onclick={() => (swapSource = null)}>
-              {t('swapCancel', lang)}
-            </button>
+        {/if}
+
+        <div class="search-wrap">
+          <input
+            type="search"
+            class="search-input"
+            bind:value={searchQuery}
+            placeholder={t('findPlayerPlaceholder', lang)}
+            aria-label={t('findPlayerPlaceholder', lang)}
+          />
+          {#if searchQuery}
+            <button
+              type="button"
+              class="search-clear"
+              aria-label={t('clearSearch', lang)}
+              onclick={() => (searchQuery = '')}
+            >×</button>
           {/if}
         </div>
 
-        <div class="draft-right">
-          {#if activeConfirmedForRound.length % 2 === 1}
-            <div class="bye-picker">
-              <select class="select" bind:value={manualByeSelection}>
-                <option value="">{t('manualBye', lang)}…</option>
-                {#each activeConfirmedForRound as p}
-                  <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
-                {/each}
-              </select>
-              <button
-                type="button"
-                class="btn btn-sm"
-                disabled={busy || !manualByeSelection}
-                onclick={assignManualBye}
-              >{t('bye', lang)}</button>
-            </div>
-          {/if}
+        {#if !isDraft && hasRoundMenuActions}
+          <button
+            type="button"
+            class="more-btn"
+            aria-haspopup="menu"
+            aria-expanded={openRoundMenu !== null}
+            aria-label={t('roundActions', lang)}
+            title={t('roundActions', lang)}
+            onclick={toggleRoundMenu}
+          >···</button>
+        {/if}
+      </div>
+    </div>
+
+    <!-- Single Unified Draft Bar -->
+    {#if isDraft}
+      <div class="draft-bar">
+        <div class="draft-left">
+          <span class="badge badge-amber">{t('draft', lang)}</span>
+          <span class="draft-status-text">
+            {#if swapMode}
+              {#if swapSource}
+                {#if lang === 'en'}
+                  Swap <strong>{swapSource.name}</strong> {t('swapPickSecond', lang)}
+                {:else}
+                  <strong>{swapSource.name}</strong> {t('swapPickSecond', lang)}
+                {/if}
+              {:else}
+                {t('swapPickFirst', lang)}
+              {/if}
+            {:else}
+              {t('round', lang)} {activeRound.roundNumber} — {t('draftHidden', lang)}
+            {/if}
+          </span>
+        </div>
+
+        <div class="draft-actions">
+          <button
+            type="button"
+            class="btn btn-sm"
+            class:btn-primary={swapMode}
+            disabled={busy}
+            onclick={toggleSwapMode}
+          >
+            ⇄ {swapMode ? t('swapCancel', lang) : t('swapPlayers', lang)}
+          </button>
 
           <button type="button" class="btn btn-sm" disabled={busy} onclick={repairUnlocked}>
             {t('repairUnlocked', lang)}
           </button>
 
-          {#if activeRound.roundNumber === maxRound}
-            <button type="button" class="btn btn-danger btn-sm" disabled={busy} onclick={undoActiveRound}>
-              {t('undoRound', lang)}
-            </button>
+          {#if hasRoundMenuActions}
+            <button
+              type="button"
+              class="more-btn"
+              aria-haspopup="menu"
+              aria-expanded={openRoundMenu !== null}
+              aria-label={t('roundActions', lang)}
+              title={t('roundActions', lang)}
+              onclick={toggleRoundMenu}
+            >···</button>
           {/if}
-        </div>
-      </div>
-    {:else}
-      <div class="pub-bar">
-        <span class="badge badge-green">● {t('published', lang)} · {t('round', lang)} {activeRound.roundNumber}</span>
-        {#if activeRound.roundNumber === maxRound}
-          <button type="button" class="btn btn-danger btn-sm" disabled={busy} onclick={undoActiveRound}>
-            {t('undoRound', lang)}
+
+          <button type="button" class="btn btn-success btn-sm" disabled={busy} onclick={publishActiveRound}>
+            {t('publishRound', lang)} {activeRound.roundNumber}
           </button>
-        {/if}
+        </div>
       </div>
     {/if}
 
@@ -615,201 +856,295 @@
       </div>
     {/if}
 
-    <!-- Games Table -->
-    <div class="table-wrap">
-      <table class="data-table">
+    <!-- Pairings Table (mirrors Public View) -->
+    <div class="table-wrap pairings-wrap">
+      <table class="data-table pairings-table">
         <thead>
           <tr>
-            <th class="col-tbl">{t('table', lang)}</th>
-            <th>
-              <span class="th-stone"><GoStone color="white" size="sm" /> {t('white', lang)}</span>
+            <th class="col-board">{t('table', lang)}</th>
+            <th class="col-white">
+              <span class="th-stone">
+                <GoStone color="white" size="sm" />
+                <span>{t('white', lang)}</span>
+              </span>
             </th>
-            <th>
-              <span class="th-stone"><GoStone color="black" size="sm" /> {t('black', lang)}</span>
+            <th class="col-black">
+              <span class="th-stone">
+                <GoStone color="black" size="sm" />
+                <span>{t('black', lang)}</span>
+              </span>
             </th>
-            <th class="col-hc">
-              {t('handicap', lang)}
+            <th class="col-actions">
+              {#if isDraft}
+                {t('draftBoardEdit', lang)}
+              {:else}
+                <span class="sr-only">{t('moreResults', lang)}</span>
+              {/if}
             </th>
-            <th class="col-res">{t('result', lang)}</th>
-            {#if activeRound.status === 'draft'}
-              <th></th>
-            {/if}
           </tr>
         </thead>
         <tbody>
-          {#each activeRound.games as game (game.id)}
-            {@const isBye = game.blackId === null}
-            {@const rareShort = rareResultShort(game.result)}
-            <tr class:is-locked={game.locked} class:is-bye={isBye}>
-              <td class="mono col-tbl">{isBye ? '' : game.table}</td>
+          {#if visibleGames.length === 0}
+            <tr class="no-match-row">
+              <td colspan="4" class="no-match">{t('noMatchingBoards', lang)}</td>
+            </tr>
+          {:else}
+            {#each visibleGames as game (game.id)}
+              {@const isBye = game.blackId === null}
+              {@const wp = getPlayer(game.whiteId)}
+              {@const bp = getPlayer(game.blackId)}
+              {@const wMatch = normalizedQuery ? matchesQuery(game.whiteId, normalizedQuery) : false}
+              {@const bMatch = normalizedQuery ? matchesQuery(game.blackId, normalizedQuery) : false}
+              {@const wWin = isWhiteWinner(game)}
+              {@const bWin = isBlackWinner(game)}
+              {@const wDef = isDefaultWin(game, 'white')}
+              {@const bDef = isDefaultWin(game, 'black')}
+              {@const draw = isDraw(game)}
+              {@const rareShort = rareResultShort(game.result)}
+              <tr
+                class:row-match={wMatch || bMatch}
+                class:is-locked={isDraft && game.locked}
+              >
+                <td class="col-board">{isBye ? '' : game.table}</td>
 
-              <!-- White Seat -->
-              <td>
-                {#if activeRound.status === 'draft'}
-                  <button
-                    type="button"
-                    class="seat-btn"
-                    class:swap-selected={swapSource?.gameId === game.id && swapSource?.seat === 'white'}
-                    onclick={() => handleSeatClick(game, 'white')}
-                  >
-                    {#if !isBye}
-                      <GoStone color="white" size="sm" />
-                    {:else}
-                      <span class="stone-spacer" aria-hidden="true"></span>
-                    {/if}
-                    <strong>{pName(game.whiteId)}</strong>
-                    <span class="mono muted">{pRank(game.whiteId)}</span>
-                  </button>
-                {:else}
-                  <span
-                    class="seat-label"
-                    class:winner={game.result === 'white' || game.result === 'white_by_default' || game.result === 'both_win'}
-                    class:loser={game.result === 'black' || game.result === 'black_by_default' || game.result === 'both_lose'}
-                  >
-                    {#if !isBye}
-                      <GoStone color="white" size="sm" />
-                    {:else}
-                      <span class="stone-spacer" aria-hidden="true"></span>
-                    {/if}
-                    <span class="p-name">{pName(game.whiteId)}</span>
-                    <span class="mono muted">{pRank(game.whiteId)}</span>
-                  </span>
-                {/if}
-              </td>
-
-              <!-- Black Seat -->
-              <td>
-                {#if isBye}
-                  <span class="seat-label" class:draft-bye={activeRound.status === 'draft'}>
-                    <span class="stone-spacer" aria-hidden="true"></span>
-                    <span class="bye-label">{t('bye', lang)}</span>
-                  </span>
-                {:else if activeRound.status === 'draft'}
-                  <button
-                    type="button"
-                    class="seat-btn"
-                    class:swap-selected={swapSource?.gameId === game.id && swapSource?.seat === 'black'}
-                    onclick={() => handleSeatClick(game, 'black')}
-                  >
-                    <GoStone color="black" size="sm" />
-                    <strong>{pName(game.blackId)}</strong>
-                    <span class="mono muted">{pRank(game.blackId)}</span>
-                  </button>
-                {:else}
-                  <span
-                    class="seat-label"
-                    class:winner={game.result === 'black' || game.result === 'black_by_default' || game.result === 'both_win'}
-                    class:loser={game.result === 'white' || game.result === 'white_by_default' || game.result === 'both_lose'}
-                  >
-                    <GoStone color="black" size="sm" />
-                    <span class="p-name">{pName(game.blackId)}</span>
-                    <span class="mono muted">{pRank(game.blackId)}</span>
-                  </span>
-                {/if}
-              </td>
-
-              <!-- Handicap (blank when even in published view; editable in draft) -->
-              <td class="mono col-hc">
-                {#if isBye}
-                  {''}
-                {:else if activeRound.status === 'draft'}
-                  <select
-                    class="mini-select mono"
-                    value={game.handicap}
-                    onchange={(e) =>
-                      patchDraftGame(game, {
-                        handicap: Number((e.currentTarget as HTMLSelectElement).value),
-                      })}
-                  >
-                    {#each [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as h}
-                      <option value={h}>{h === 0 ? '—' : `H${h}`}</option>
-                    {/each}
-                  </select>
-                {:else if game.handicap > 0}
-                  H{game.handicap}
-                {/if}
-              </td>
-
-              <!-- Fast Result Entry: W, B, and ··· popover -->
-              <td class="col-res">
-                {#if isBye}
-                  <span class="badge badge-muted">{t('bye', lang)}</span>
-                {:else}
-                  <div class="result-controls">
-                    <div class="result-group">
+                <!-- White Seat -->
+                <td class="col-white">
+                  <div class="player-cell" class:matched-player={wMatch}>
+                    {#if isDraft && swapMode}
                       <button
                         type="button"
-                        class="res-btn"
-                        class:active={game.result === 'white'}
-                        onclick={() => setResult(game, 'white')}
-                      >{t('resWhite', lang)}</button>
+                        class="player-pill player-pill-swap"
+                        class:swap-selected={swapSource?.gameId === game.id && swapSource?.seat === 'white'}
+                        onclick={() => handleSwapSeatClick(game, 'white')}
+                      >
+                        {#if !isBye}
+                          <GoStone color="white" size="sm" />
+                        {:else}
+                          <span class="stone-spacer" aria-hidden="true"></span>
+                        {/if}
+                        <span class="p-name">
+                          {#if wp}
+                            <strong>{wp.lastName}</strong>{#if wp.firstName}{' '}{wp.firstName}{/if}
+                          {:else}
+                            —
+                          {/if}
+                        </span>
+                      </button>
+                    {:else if !isDraft && !isBye}
                       <button
                         type="button"
-                        class="res-btn"
-                        class:active={game.result === 'black'}
-                        onclick={() => setResult(game, 'black')}
-                      >{t('resBlack', lang)}</button>
+                        class="player-pill player-pill-clickable"
+                        class:player-pill-win={wWin}
+                        class:player-pill-default={wDef}
+                        class:player-pill-draw={draw}
+                        aria-pressed={wWin}
+                        title={wWin ? t('clickClearWinnerHint', lang) : t('clickWinnerHint', lang)}
+                        onclick={() => handleWinnerClick(game, 'white')}
+                      >
+                        <GoStone color="white" size="sm" />
+                        <span class="sr-only">{t('white', lang)} </span>
+                        <span class="p-name">
+                          {#if wp}
+                            <strong>{wp.lastName}</strong>{#if wp.firstName}{' '}{wp.firstName}{/if}
+                          {:else}
+                            —
+                          {/if}
+                        </span>
+                        {#if wWin}
+                          <span class="sr-only"> {t('outcomeWon', lang)}</span>
+                        {/if}
+                      </button>
+                    {:else}
+                      <span
+                        class="player-pill"
+                        class:player-pill-win={wWin}
+                        class:player-pill-default={wDef}
+                        class:player-pill-draw={draw}
+                      >
+                        {#if !isBye}
+                          <GoStone color="white" size="sm" />
+                        {:else}
+                          <span class="stone-spacer" aria-hidden="true"></span>
+                        {/if}
+                        <span class="p-name">
+                          {#if wp}
+                            <strong>{wp.lastName}</strong>{#if wp.firstName}{' '}{wp.firstName}{/if}
+                          {:else}
+                            —
+                          {/if}
+                        </span>
+                      </span>
+                    {/if}
+                    {#if wp}
+                      <span class="p-rank">{formatRank(wp.rank)}</span>
+                    {/if}
+                  </div>
+                </td>
+
+                <!-- Black Seat -->
+                <td class="col-black">
+                  {#if isBye}
+                    <div class="player-cell">
+                      <span class="player-pill">
+                        <span class="stone-spacer" aria-hidden="true"></span>
+                        <span class="bye-text">{t('bye', lang)}</span>
+                      </span>
                     </div>
+                  {:else}
+                    <div class="player-cell" class:matched-player={bMatch}>
+                      {#if isDraft && swapMode}
+                        <button
+                          type="button"
+                          class="player-pill player-pill-swap"
+                          class:swap-selected={swapSource?.gameId === game.id && swapSource?.seat === 'black'}
+                          onclick={() => handleSwapSeatClick(game, 'black')}
+                        >
+                          <GoStone color="black" size="sm" />
+                          <span class="p-name">
+                            {#if bp}
+                              <strong>{bp.lastName}</strong>{#if bp.firstName}{' '}{bp.firstName}{/if}
+                            {:else}
+                              —
+                            {/if}
+                          </span>
+                        </button>
+                      {:else if !isDraft}
+                        <button
+                          type="button"
+                          class="player-pill player-pill-clickable"
+                          class:player-pill-win={bWin}
+                          class:player-pill-default={bDef}
+                          class:player-pill-draw={draw}
+                          aria-pressed={bWin}
+                          title={bWin ? t('clickClearWinnerHint', lang) : t('clickWinnerHint', lang)}
+                          onclick={() => handleWinnerClick(game, 'black')}
+                        >
+                          <GoStone color="black" size="sm" />
+                          <span class="sr-only">{t('black', lang)} </span>
+                          <span class="p-name">
+                            {#if bp}
+                              <strong>{bp.lastName}</strong>{#if bp.firstName}{' '}{bp.firstName}{/if}
+                            {:else}
+                              —
+                            {/if}
+                          </span>
+                          {#if bWin}
+                            <span class="sr-only"> {t('outcomeWon', lang)}</span>
+                          {/if}
+                        </button>
+                      {:else}
+                        <span
+                          class="player-pill"
+                          class:player-pill-win={bWin}
+                          class:player-pill-default={bDef}
+                          class:player-pill-draw={draw}
+                        >
+                          <GoStone color="black" size="sm" />
+                          <span class="p-name">
+                            {#if bp}
+                              <strong>{bp.lastName}</strong>{#if bp.firstName}{' '}{bp.firstName}{/if}
+                            {:else}
+                              —
+                            {/if}
+                          </span>
+                        </span>
+                      {/if}
+                      {#if bp}
+                        <span class="p-rank">{formatRank(bp.rank)}</span>
+                      {/if}
+                      {#if !isDraft && game.handicap > 0}
+                        <span class="hc-chip">H{game.handicap}</span>
+                      {/if}
+                    </div>
+                  {/if}
+                </td>
 
+                <!-- Right Actions Column -->
+                <td class="col-actions">
+                  {#if isDraft}
+                    <div class="draft-row-actions">
+                      {#if !isBye}
+                        <button
+                          type="button"
+                          class="hc-edit-chip"
+                          class:has-hc={game.handicap > 0}
+                          class:active={openHcMenu?.gameId === game.id}
+                          aria-haspopup="menu"
+                          aria-expanded={openHcMenu?.gameId === game.id}
+                          title={t('editHandicap', lang)}
+                          onclick={(e) => toggleHcMenu(e, game)}
+                        >
+                          {game.handicap > 0 ? `H${game.handicap}` : '—'}
+                        </button>
+                        <button
+                          type="button"
+                          class="row-icon-btn"
+                          onclick={() => patchDraftGame(game, { swapColors: true })}
+                          title={t('swapColors', lang)}
+                          aria-label={t('swapColors', lang)}
+                        >⇄</button>
+                      {/if}
+                      <button
+                        type="button"
+                        class="row-icon-btn"
+                        class:locked={game.locked}
+                        aria-pressed={game.locked}
+                        title={game.locked ? t('unlock', lang) : t('lock', lang)}
+                        aria-label={game.locked ? t('unlock', lang) : t('lock', lang)}
+                        onclick={() => patchDraftGame(game, { locked: !game.locked })}
+                      >
+                        {#if game.locked}
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="3" y="11" width="18" height="11" rx="2" />
+                            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                          </svg>
+                        {:else}
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="3" y="11" width="18" height="11" rx="2" />
+                            <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+                          </svg>
+                        {/if}
+                      </button>
+                    </div>
+                  {:else if !isBye}
                     <button
                       type="button"
                       class="more-btn"
                       class:has-rare={rareShort !== null}
                       aria-haspopup="menu"
-                      aria-expanded={openMenu?.gameId === game.id}
+                      aria-expanded={openResultMenu?.gameId === game.id}
+                      aria-label={t('moreResults', lang)}
                       title={t('moreResults', lang)}
-                      onclick={(e) => toggleMoreMenu(e, game)}
+                      onclick={(e) => toggleResultMenu(e, game)}
                     >
                       {#if rareShort}
-                        <span class="mono">{rareShort}</span>
+                        <span class="rare-badge">{rareShort}</span>
                       {/if}
                       <span>···</span>
                     </button>
-                  </div>
-                {/if}
-              </td>
-
-              <!-- Draft Controls per Game -->
-              {#if activeRound.status === 'draft'}
-                <td class="draft-cell-actions">
-                  {#if !isBye}
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onclick={() => patchDraftGame(game, { swapColors: true })}
-                      title={t('swapColors', lang)}
-                    >⇄</button>
                   {/if}
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    class:btn-primary={game.locked}
-                    onclick={() => patchDraftGame(game, { locked: !game.locked })}
-                  >
-                    {game.locked ? t('unlock', lang) : t('lock', lang)}
-                  </button>
                 </td>
-              {/if}
-            </tr>
-          {/each}
+              </tr>
+            {/each}
+          {/if}
         </tbody>
       </table>
     </div>
   {/if}
 </div>
 
-{#if openMenu && openMenuGame}
-  {@const menuGame = openMenuGame}
+<!-- Published Rare Results Popover -->
+{#if openResultMenu && openResultGame}
+  {@const menuGame = openResultGame}
   <div
-    bind:this={menuEl}
-    class="result-popover"
+    bind:this={resultMenuEl}
+    class="popover"
     role="menu"
     tabindex="-1"
-    style={`top: ${openMenu.top}px; left: ${openMenu.left}px;`}
+    style={`top: ${openResultMenu.top}px; left: ${openResultMenu.left}px; width: 200px;`}
     onclick={(e) => e.stopPropagation()}
-    onkeydown={(e) => {
-      if (e.key === 'Escape') closeMenu(true);
-    }}
+    onkeydown={(e) => handleMenuKeydown(e, resultMenuEl)}
+    onfocusout={handlePopoverFocusOut}
   >
     {#each rareOptions as opt}
       {#if opt.dividerBefore}
@@ -831,177 +1166,392 @@
   </div>
 {/if}
 
+<!-- Draft Handicap Popover -->
+{#if openHcMenu && openHcGame}
+  {@const hcGame = openHcGame}
+  <div
+    bind:this={hcMenuEl}
+    class="popover hc-popover"
+    role="menu"
+    aria-label={t('editHandicap', lang)}
+    tabindex="-1"
+    style={`top: ${openHcMenu.top}px; left: ${openHcMenu.left}px; width: 184px;`}
+    onclick={(e) => e.stopPropagation()}
+    onkeydown={(e) => handleMenuKeydown(e, hcMenuEl)}
+    onfocusout={handlePopoverFocusOut}
+  >
+    <div class="hc-pop-title">{t('handicap', lang)}</div>
+    <div class="hc-grid">
+      {#each [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as h}
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={hcGame.handicap === h}
+          class="hc-opt"
+          class:active={hcGame.handicap === h}
+          onclick={() => {
+            closeAllMenus(true);
+            void patchDraftGame(hcGame, { handicap: h });
+          }}
+        >
+          {h === 0 ? t('evenGame', lang) : `H${h}`}
+        </button>
+      {/each}
+    </div>
+  </div>
+{/if}
+
+<!-- Round Actions Popover (Manual Bye + Undo Round) -->
+{#if openRoundMenu && activeRound}
+  <div
+    bind:this={roundMenuEl}
+    class="popover"
+    role={canAssignManualBye ? 'dialog' : 'menu'}
+    aria-label={t('roundActions', lang)}
+    tabindex="-1"
+    style={`top: ${openRoundMenu.top}px; left: ${openRoundMenu.left}px; width: ${canAssignManualBye ? 250 : 210}px;`}
+    onclick={(e) => e.stopPropagation()}
+    onkeydown={(e) => {
+      if (canAssignManualBye) {
+        if (e.key === 'Escape') closeAllMenus(true);
+      } else {
+        handleMenuKeydown(e, roundMenuEl);
+      }
+    }}
+    onfocusout={handlePopoverFocusOut}
+  >
+    {#if canAssignManualBye}
+      <div class="round-menu-bye">
+        <div class="round-menu-label">{t('manualBye', lang)}</div>
+        <div class="bye-picker">
+          <select class="select bye-select" bind:value={manualByeSelection}>
+            <option value="">— {t('player', lang)} —</option>
+            {#each activeConfirmedForRound as p}
+              <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
+            {/each}
+          </select>
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={busy || !manualByeSelection}
+            onclick={assignManualBye}
+          >{t('bye', lang)}</button>
+        </div>
+      </div>
+      {#if canUndoActiveRound}
+        <div class="pop-divider" role="separator"></div>
+      {/if}
+    {/if}
+
+    {#if canUndoActiveRound}
+      <button
+        type="button"
+        role="menuitem"
+        class="pop-item pop-danger"
+        disabled={busy}
+        onclick={undoActiveRound}
+      >
+        <span>{t('undoRound', lang)} ({t('round', lang)} {activeRound.roundNumber})</span>
+      </button>
+    {/if}
+  </div>
+{/if}
+
 <style>
   .rounds-stack {
     display: flex;
     flex-direction: column;
     gap: 12px;
   }
-  .round-bar {
+
+  .pre-round-box {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+  }
+  .pre-round-top {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 12px;
     flex-wrap: wrap;
-    padding: 10px 14px;
   }
-  .round-tabs {
+  .pre-round-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: var(--ink);
+  }
+  .pre-round-hint {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .pairings-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .round-pills {
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
+    align-items: center;
   }
-  .round-tab {
+  .round-pill {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 11px;
-    border-radius: var(--radius-sm);
     border: 1px solid var(--border-strong);
     background: var(--surface);
+    color: var(--ink);
+    border-radius: 6px;
+    padding: 5px 11px;
     font: inherit;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
-    color: var(--ink);
   }
-  .round-tab.active {
+  .round-pill:hover:not(:disabled) {
+    background: var(--surface-subtle);
+  }
+  .round-pill.active {
     background: var(--ink);
     border-color: var(--ink);
-    color: #fff;
+    color: #ffffff;
   }
-  .dot {
+  .round-pill-add {
+    border-style: dashed;
+    color: #3f3f46;
+  }
+  .dot-amber {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-  }
-  .dot-green {
-    background: #16a34a;
-  }
-  .dot-amber {
     background: #d97706;
   }
-  .round-bar-actions {
+
+  .toolbar-right {
     display: flex;
+    align-items: center;
     gap: 8px;
     flex-wrap: wrap;
   }
+  .results-progress {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+  .search-wrap {
+    position: relative;
+    width: 210px;
+    max-width: 100%;
+  }
+  .search-input {
+    width: 100%;
+    padding: 5px 26px 5px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+  }
+  .search-input:focus {
+    outline: 2px solid rgba(24, 24, 27, 0.14);
+    border-color: var(--ink);
+  }
+  .search-clear {
+    position: absolute;
+    right: 5px;
+    top: 50%;
+    transform: translateY(-50%);
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 4px;
+  }
+  .search-clear:hover {
+    color: var(--ink);
+  }
 
-  .draft-status-bar {
+  .draft-bar {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     flex-wrap: wrap;
     background: var(--amber-soft);
     border: 1px solid #fde68a;
     border-radius: var(--radius-sm);
-    padding: 9px 14px;
+    padding: 8px 12px;
   }
-  .draft-status-left {
+  .draft-left {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
   }
-  .status-text {
-    font-size: 13.5px;
-    font-weight: 500;
+  .draft-status-text {
+    font-size: 13px;
     color: var(--amber);
   }
-  .pub-bar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-  }
-  .draft-controls {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 10px 14px;
-  }
-  .draft-left,
-  .draft-right {
+  .draft-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .bye-picker {
-    display: flex;
     gap: 6px;
-    align-items: center;
+    flex-wrap: wrap;
   }
-  .bye-picker .select {
-    width: 200px;
-    padding: 5px 8px;
-    font-size: 13px;
-  }
+
   .warn-list {
     margin: 6px 0 0 18px;
     padding: 0;
     font-size: 13px;
   }
 
+  /* Pairings Table (mirrors PublicViewContent.svelte) */
   .th-stone {
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    padding-left: 8px;
   }
-  .col-tbl {
-    width: 48px;
+  .pairings-table th.col-board,
+  .pairings-table td.col-board {
+    width: 52px;
+    text-align: right;
+    padding-right: 12px;
     color: var(--ink-muted);
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
   }
-  .col-hc {
-    text-align: center;
-    white-space: nowrap;
+  .pairings-table td.col-white,
+  .pairings-table td.col-black {
+    padding-top: 6px;
+    padding-bottom: 6px;
   }
-  .col-res {
+  .pairings-table th.col-actions,
+  .pairings-table td.col-actions {
+    text-align: right;
     white-space: nowrap;
+    width: 1%;
   }
 
-  .seat-btn {
-    border: 1px dashed var(--border-strong);
-    background: var(--surface);
-    padding: 4px 8px;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    font: inherit;
-    color: var(--ink);
+  .player-cell {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    color: var(--ink);
+    max-width: 100%;
+    min-width: 0;
   }
-  .seat-btn:hover {
+  .player-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    line-height: 1.3;
+    min-width: 0;
+    max-width: 100%;
+    text-align: left;
+  }
+  .player-pill-clickable {
+    cursor: pointer;
+    transition: background-color 0.1s, border-color 0.1s;
+  }
+  .player-pill-clickable:hover {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+  }
+  .player-pill-win {
+    background: var(--win-bg);
+    border-color: var(--win-border);
+    color: var(--ink);
+  }
+  .player-pill-clickable.player-pill-win:hover {
+    background: #e1ecf7;
+    border-color: #9bb8d8;
+  }
+  .player-pill-default {
+    border-style: dashed;
+  }
+  .player-pill-draw {
+    background: #f4f4f5;
+    border-color: #d4d4d8;
+    color: #3f3f46;
+  }
+  .player-pill-swap {
+    cursor: pointer;
+    border: 1px dashed var(--border-strong);
+    background: var(--surface);
+    transition: background-color 0.1s, border-color 0.1s;
+  }
+  .player-pill-swap:hover {
     border-color: var(--ink);
     background: var(--surface-subtle);
   }
-  .seat-btn.swap-selected {
+  .player-pill-swap.swap-selected {
     border-style: solid;
     border-color: var(--ink);
     background: var(--surface-subtle);
     box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.16);
   }
-
-  .seat-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--ink);
-  }
-  .seat-label .p-name {
-    font-weight: 500;
-  }
-  .seat-label.winner .p-name {
-    font-weight: 700;
-    color: var(--green);
-  }
-  .seat-label.loser,
-  .seat-label.loser .p-name {
+  .p-name {
     font-weight: 400;
+    color: inherit;
+    min-width: 0;
+  }
+  .p-name strong {
+    font-weight: 700;
+  }
+  .p-rank {
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    font-size: 12.5px;
     color: var(--ink-muted);
+    flex-shrink: 0;
+  }
+  .hc-chip {
+    display: inline-block;
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 600;
+    color: #52525b;
+    background: #f4f4f5;
+    border: 1px solid #e4e4e7;
+    border-radius: 4px;
+    padding: 0 5px;
+    line-height: 1.45;
+    flex-shrink: 0;
+  }
+  .row-match td {
+    background: #fafafa;
+  }
+  .matched-player .p-name {
+    text-decoration: underline;
+    text-decoration-color: var(--win-accent);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 2px;
+  }
+  tr.is-locked td {
+    background: #fafafa;
   }
   .stone-spacer {
     display: inline-block;
@@ -1009,67 +1559,82 @@
     height: 12px;
     flex-shrink: 0;
   }
-  .draft-bye {
-    padding-left: 9px;
-  }
-  .bye-label {
+  .bye-text {
     font-style: italic;
     color: var(--ink-muted);
     font-size: 13px;
   }
+  .no-match {
+    color: var(--ink-muted);
+    font-size: 14px;
+    padding: 16px 12px;
+  }
 
-  .mini-select {
-    padding: 3px 5px;
+  /* Row controls */
+  .draft-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .hc-edit-chip {
+    height: 26px;
+    min-width: 34px;
+    padding: 0 7px;
     border: 1px solid var(--border-strong);
     border-radius: 5px;
     background: var(--surface);
-    font-size: 12.5px;
-  }
-
-  .result-controls {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .result-group {
-    display: inline-flex;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
-  }
-  .res-btn {
-    min-width: 36px;
-    min-height: 32px;
-    border: none;
-    border-right: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--ink);
+    color: var(--ink-muted);
     font: inherit;
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 500;
     cursor: pointer;
-    padding: 0 9px;
+    white-space: nowrap;
   }
-  .res-btn:last-child {
-    border-right: none;
-  }
-  .res-btn:hover {
+  .hc-edit-chip.has-hc {
+    color: var(--ink);
+    font-weight: 600;
     background: var(--surface-subtle);
   }
-  .res-btn.active {
-    background: var(--green);
-    color: #fff;
+  .hc-edit-chip:hover,
+  .hc-edit-chip.active {
+    background: var(--surface-subtle);
+    border-color: var(--ink);
+    color: var(--ink);
+  }
+  .row-icon-btn {
+    height: 26px;
+    min-width: 26px;
+    padding: 0 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    background: var(--surface);
+    color: #52525b;
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .row-icon-btn:hover {
+    background: var(--surface-subtle);
+    color: var(--ink);
+  }
+  .row-icon-btn.locked {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #ffffff;
   }
 
   .more-btn {
-    min-height: 32px;
+    height: 28px;
     padding: 0 8px;
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--ink-muted);
     font: inherit;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 600;
     cursor: pointer;
     display: inline-flex;
@@ -1083,14 +1648,17 @@
   .more-btn.has-rare {
     background: var(--ink);
     border-color: var(--ink);
-    color: #fff;
+    color: #ffffff;
+  }
+  .rare-badge {
+    font-variant-numeric: tabular-nums;
   }
 
-  .result-popover {
+  /* Fixed Popovers */
+  .popover {
     position: fixed;
     z-index: 60;
-    width: 200px;
-    background: #ffffff;
+    background: var(--surface);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
     box-shadow: 0 8px 24px rgba(24, 24, 27, 0.14);
@@ -1118,8 +1686,14 @@
   }
   .pop-item.active {
     font-weight: 600;
-    background: var(--green-soft);
-    color: var(--green);
+    background: var(--win-bg);
+    color: var(--win-accent);
+  }
+  .pop-item.pop-danger {
+    color: var(--red);
+  }
+  .pop-item.pop-danger:hover {
+    background: var(--red-soft);
   }
   .pop-check {
     font-size: 12px;
@@ -1130,34 +1704,166 @@
     margin: 4px 2px;
   }
 
-  .draft-cell-actions {
-    white-space: nowrap;
-    text-align: right;
+  .hc-popover {
+    padding: 8px;
+    gap: 6px;
   }
-  tr.is-locked {
-    background: #fafafa;
+  .hc-pop-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    padding: 0 2px;
   }
-  .pre-round-card {
+  .hc-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+  }
+  .hc-opt {
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 4px;
+    padding: 5px 6px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: center;
+  }
+  .hc-opt:first-child {
+    grid-column: 1 / -1;
+  }
+  .hc-opt:hover {
+    background: var(--surface-subtle);
+    border-color: var(--ink);
+  }
+  .hc-opt.active {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #ffffff;
+    font-weight: 600;
+  }
+
+  .round-menu-bye {
+    padding: 6px 6px 4px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
   }
-  .pre-round-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    font-size: 13px;
-    color: var(--ink);
-  }
-  .pre-round-hint {
-    font-size: 12.5px;
+  .round-menu-label {
+    font-size: 12px;
+    font-weight: 600;
     color: var(--ink-muted);
+  }
+  .bye-picker {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+  }
+  .bye-select {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 7px;
+    font-size: 12.5px;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
   .muted {
     color: var(--ink-muted);
   }
-  .small {
-    font-size: 13px;
+
+  @media (max-width: 640px) {
+    .pairings-toolbar {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+    .toolbar-right {
+      justify-content: space-between;
+    }
+    .search-wrap {
+      flex: 1;
+      width: auto;
+    }
+    .pairings-wrap {
+      overflow-x: hidden;
+    }
+    .pairings-table,
+    .pairings-table tbody {
+      display: block;
+      width: 100%;
+    }
+    .pairings-table thead {
+      display: none;
+    }
+    .pairings-table tbody tr {
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr) auto;
+      column-gap: 6px;
+      row-gap: 3px;
+      padding: 7px 10px 7px 6px;
+      border-bottom: 1px solid var(--border);
+      align-items: center;
+    }
+    .pairings-table tbody tr:last-child {
+      border-bottom: none;
+    }
+    .pairings-table tbody tr.no-match-row {
+      display: block;
+      padding: 0;
+    }
+    .pairings-table td {
+      display: block;
+      border-bottom: none;
+      padding: 0;
+      min-width: 0;
+    }
+    .pairings-table td.col-board {
+      grid-column: 1;
+      grid-row: 1 / span 2;
+      width: auto;
+      padding: 0;
+      text-align: center;
+      font-size: 12.5px;
+    }
+    .pairings-table td.col-white {
+      grid-column: 2;
+      grid-row: 1;
+      padding: 0;
+    }
+    .pairings-table td.col-black {
+      grid-column: 2;
+      grid-row: 2;
+      padding: 0;
+    }
+    .pairings-table td.col-actions {
+      grid-column: 3;
+      grid-row: 1 / span 2;
+      width: auto;
+    }
+    .player-cell {
+      display: flex;
+      width: 100%;
+      gap: 5px;
+    }
+    .p-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .p-rank {
+      font-size: 12px;
+    }
   }
 </style>

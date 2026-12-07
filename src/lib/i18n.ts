@@ -119,10 +119,12 @@ const DICT = {
   },
 
   // TD Desk Tabs
+  tournamentSections: { de: 'Turnierbereiche', en: 'Tournament sections' },
   tabRegistration: { de: 'Anmeldung & Check-in', en: 'Registration & Check-in' },
   tabRounds: { de: 'Runden & Auslosung', en: 'Rounds & Pairings' },
   tabStandings: { de: 'Tabelle', en: 'Standings' },
   tabExports: { de: 'Export & Teilen', en: 'Exports & Sharing' },
+  tabExportShort: { de: 'Export', en: 'Export' },
   tabSettings: { de: 'Einstellungen', en: 'Settings' },
 
   // Offline / Sync Badge
@@ -155,6 +157,12 @@ const DICT = {
   confirmed: { de: 'Bestätigt', en: 'Final' },
   preliminary: { de: 'Vorangemeldet', en: 'Preliminary' },
   addWalkIn: { de: 'Spieler hinzufügen (Walk-in)', en: 'Add Walk-in Player' },
+  addPlayer: { de: 'Spieler hinzufügen', en: 'Add player' },
+  importData: { de: 'Import', en: 'Import' },
+  confirmDeletePlayer: {
+    de: 'Spieler wirklich löschen?',
+    en: 'Really delete this player?',
+  },
   lastName: { de: 'Nachname', en: 'Last Name' },
   firstName: { de: 'Vorname', en: 'First Name' },
   rank: { de: 'Rang', en: 'Rank' },
@@ -200,9 +208,23 @@ const DICT = {
     de: 'Klicke zwei Spieler in dieser Entwurfsrunde an, um sie zu tauschen.',
     en: 'Click any two players in this draft round to swap them.',
   },
-  swapCancel: { de: 'Tausch abbrechen', en: 'Cancel Swap' },
+  swapPlayers: { de: 'Spieler tauschen', en: 'Swap players' },
+  swapPickFirst: {
+    de: 'Ersten Spieler zum Tauschen wählen…',
+    en: 'Pick first player to swap…',
+  },
+  swapPickSecond: { de: 'tauschen mit…', en: 'with…' },
+  swapCancel: { de: 'Tausch abbrechen', en: 'Cancel swap' },
   selectedForSwap: { de: 'Ausgewählt zum Tausch', en: 'Selected to swap' },
   manualBye: { de: 'Freilos zuweisen', en: 'Assign Manual Bye' },
+  roundActions: { de: 'Rundenaktionen', en: 'Round actions' },
+  draftBoardEdit: { de: 'Bearbeiten', en: 'Board edit' },
+  editHandicap: { de: 'Vorgabe bearbeiten', en: 'Edit handicap' },
+  evenGame: { de: 'Gleichauf', en: 'Even' },
+  resultsCountLabel: { de: 'Ergebnisse', en: 'results' },
+  findPlayerPlaceholder: { de: 'Spieler suchen…', en: 'Find player…' },
+  clickWinnerHint: { de: 'Klicken zum Markieren als Sieger', en: 'Click to mark winner' },
+  clickClearWinnerHint: { de: 'Erneut klicken zum Löschen', en: 'Click again to clear' },
   table: { de: 'Brett', en: 'Board' },
   white: { de: 'Weiß', en: 'White' },
   black: { de: 'Schwarz', en: 'Black' },
@@ -241,6 +263,7 @@ const DICT = {
   },
 
   // Exports & Sharing
+  exportFilesHeading: { de: 'EGD- & OpenGotha-Export', en: 'EGD & OpenGotha Export' },
   downloadEgf: { de: 'EGD-Datei herunterladen', en: 'Download EGD File' },
   downloadOpenGotha: {
     de: 'OpenGotha .xml herunterladen (Backup)',

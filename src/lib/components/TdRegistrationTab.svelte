@@ -17,7 +17,11 @@
     lang: Lang;
     offlineQueue: ReturnType<typeof createOfflineQueue>;
     onRefresh: () => Promise<void>;
-    onOptimisticPlayerStatus: (playerId: string, status: 'preliminary' | 'final', version?: number) => void;
+    onOptimisticPlayerStatus: (
+      playerId: string,
+      status: 'preliminary' | 'final',
+      version?: number,
+    ) => void;
   } = $props();
 
   const slug = $derived(tdState.tournament.slug);
@@ -26,6 +30,11 @@
   let filterText = $state('');
   let statusFilter = $state<'all' | 'final' | 'preliminary'>('all');
   let feedback = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  // Collapsible drawers: auto-open Add Player when roster is empty so a new tournament is immediately actionable
+  let addDrawerOverride = $state<boolean | null>(null);
+  const showAddPlayer = $derived(addDrawerOverride ?? tdState.players.length === 0);
+  let showImport = $state(false);
 
   // EGD refresh & search with stale-response guard + offline local cache
   let refreshingEgd = $state(false);
@@ -43,7 +52,6 @@
       const byPin = new Map<string, EgdPlayerRecord>();
       for (const r of existing) byPin.set(r.pin, r);
       for (const r of records) byPin.set(r.pin, r);
-      // Cap cache at 500 recent players
       const trimmed = Array.from(byPin.values()).slice(-500);
       localStorage.setItem(EGD_CACHE_KEY, JSON.stringify(trimmed));
     } catch {
@@ -81,7 +89,7 @@
   let newStatus = $state<'final' | 'preliminary'>('final');
   let addingPlayer = $state(false);
 
-  // Editing player modal/inline
+  // Editing player inline
   let editingId = $state<string | null>(null);
   let editLastName = $state('');
   let editFirstName = $state('');
@@ -94,7 +102,6 @@
   let editSupergroup = $state(false);
 
   // CSV & XML import
-  let showImport = $state(false);
   let csvText = $state('');
   let xmlText = $state('');
   let xmlReplace = $state(false);
@@ -146,7 +153,6 @@
         cacheEgdPlayersLocally(res.players);
       } catch {
         if (mySeq !== egdSearchSeq) return;
-        // Fallback to cached browser EGD subset when offline
         egdResults = searchLocalEgdCache(q);
       }
     }, 120);
@@ -213,6 +219,8 @@
       newRating = '';
       newClub = '';
       newPin = '';
+      // Keep drawer open if user explicitly opened it or just added their first player
+      if (addDrawerOverride === null) addDrawerOverride = true;
       await onRefresh();
     } catch (err) {
       feedback = { kind: 'error', text: err instanceof Error ? err.message : String(err) };
@@ -255,7 +263,9 @@
       player.participatingRounds ??
       Array.from({ length: totalRounds }, (_, i) => i + 1);
     const has = current.includes(roundNum);
-    const next = has ? current.filter((r) => r !== roundNum) : [...current, roundNum].sort((a, b) => a - b);
+    const next = has
+      ? current.filter((r) => r !== roundNum)
+      : [...current, roundNum].sort((a, b) => a - b);
     try {
       await apiJson(
         `/api/tournaments/${encodeURIComponent(slug)}/players/${encodeURIComponent(player.id)}`,
@@ -315,6 +325,13 @@
   }
 
   async function removePlayer(player: StoredPlayer) {
+    const name = `${player.lastName} ${player.firstName}`.trim();
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`${t('confirmDeletePlayer', lang)}\n${name}`)
+    ) {
+      return;
+    }
     feedback = null;
     try {
       await apiJson(
@@ -356,6 +373,7 @@
       });
       if (res.errors.length === 0) {
         csvText = '';
+        showImport = false;
       } else {
         importDetails = res.errors.map((e) => `Row ${e.rowNumber}: ${e.message}`);
       }
@@ -393,6 +411,7 @@
       });
       if (res.warnings.length === 0) {
         xmlText = '';
+        showImport = false;
       } else {
         importDetails = res.warnings;
       }
@@ -452,94 +471,160 @@
     </div>
   {/if}
 
-  <!-- EGD Mirror & Walk-In Card -->
-  <div class="card">
-    <div class="card-head">
-      <div>
-        <h3>{t('addWalkIn', lang)}</h3>
-        <div class="egd-meta">
-          <span class="badge badge-muted">
-            {t('egdMirror', lang)}: {tdState.egdStatus.playerCount.toLocaleString()} {t('egdPlayersCached', lang)}
-          </span>
-          {#if tdState.egdStatus.lastSyncAt}
-            <span class="muted small">{tdState.egdStatus.lastSyncAt.slice(0, 16).replace('T', ' ')} UTC</span>
-          {:else}
-            <span class="muted small">{t('egdNeverSynced', lang)}</span>
-          {/if}
-        </div>
-      </div>
-      <div class="head-actions">
-        <button type="button" class="btn btn-sm" onclick={() => (showImport = !showImport)}>
-          {t('importCsv', lang)} / XML
-        </button>
-        <button type="button" class="btn btn-sm" disabled={refreshingEgd} onclick={refreshEgd}>
-          {refreshingEgd ? t('egdRefreshing', lang) : t('egdRefresh', lang)}
-        </button>
-      </div>
+  <!-- Compact Roster Toolbar -->
+  <div class="roster-bar">
+    <div class="roster-summary">
+      <strong>{confirmedCount}</strong> {t('confirmed', lang)}
+      <span class="muted">/ {tdState.players.length} {t('all', lang)}</span>
     </div>
 
-    <!-- Instant EGD search -->
-    <div class="egd-search-box">
-      <input
-        class="input"
-        bind:value={egdQuery}
-        oninput={handleEgdQueryInput}
-        placeholder={t('egdSearchPlaceholder', lang)}
-      />
-      {#if egdResults.length > 0}
-        <div class="egd-dropdown">
-          {#each egdResults as ep}
-            <button type="button" class="egd-option" onclick={() => pickEgdPlayer(ep)}>
-              <span>
-                <strong>{ep.lastName}</strong> {ep.firstName}
-                <span class="muted">({ep.country}{ep.club ? ` · ${ep.club}` : ''})</span>
-              </span>
-              <span class="mono">{ep.grade} · {ep.gor} · #{ep.pin}</span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-    </div>
+    <div class="roster-controls">
+      <div class="search-wrap">
+        <input
+          type="search"
+          class="search-input"
+          bind:value={filterText}
+          placeholder={t('filterPlayers', lang)}
+          aria-label={t('filterPlayers', lang)}
+        />
+        {#if filterText}
+          <button
+            type="button"
+            class="search-clear"
+            aria-label={t('clearSearch', lang)}
+            onclick={() => (filterText = '')}
+          >×</button>
+        {/if}
+      </div>
 
-    <form onsubmit={handleAddWalkIn} class="walkin-grid">
-      <input class="input" bind:value={newLastName} required placeholder={t('lastName', lang)} />
-      <input class="input" bind:value={newFirstName} placeholder={t('firstName', lang)} />
-      <input class="input mono" bind:value={newRankStr} required placeholder="1k" />
-      <input class="input mono" bind:value={newRating} placeholder={t('rating', lang)} />
-      <input class="input mono" bind:value={newCountry} maxlength="2" placeholder="DE" />
-      <input class="input" bind:value={newClub} placeholder={t('club', lang)} />
-      <input class="input mono" bind:value={newPin} placeholder={t('egdPin', lang)} />
-      <select class="select" bind:value={newStatus}>
+      <select class="select status-select" bind:value={statusFilter} aria-label="Status">
+        <option value="all">{t('all', lang)}</option>
         <option value="final">{t('confirmed', lang)}</option>
         <option value="preliminary">{t('preliminary', lang)}</option>
       </select>
-      <button type="submit" class="btn btn-primary" disabled={addingPlayer}>{t('add', lang)}</button>
-    </form>
+
+      <button
+        type="button"
+        class="btn btn-sm"
+        class:btn-primary={showAddPlayer}
+        onclick={() => (addDrawerOverride = !showAddPlayer)}
+      >+ {t('addPlayer', lang)}</button>
+
+      <button
+        type="button"
+        class="btn btn-sm"
+        class:btn-primary={showImport}
+        onclick={() => (showImport = !showImport)}
+      >{t('importData', lang)}</button>
+    </div>
   </div>
 
-  <!-- Collapsible CSV & OpenGotha XML import -->
+  <!-- Collapsible Walk-In / Add Player Drawer -->
+  {#if showAddPlayer}
+    <div class="drawer-panel">
+      <div class="egd-search-row">
+        <div class="egd-search-box">
+          <input
+            class="input"
+            bind:value={egdQuery}
+            oninput={handleEgdQueryInput}
+            placeholder={t('egdSearchPlaceholder', lang)}
+          />
+          {#if egdResults.length > 0}
+            <div class="egd-dropdown">
+              {#each egdResults as ep}
+                <button type="button" class="egd-option" onclick={() => pickEgdPlayer(ep)}>
+                  <span>
+                    <strong>{ep.lastName}</strong> {ep.firstName}
+                    <span class="muted">({ep.country}{ep.club ? ` · ${ep.club}` : ''})</span>
+                  </span>
+                  <span class="mono">{ep.grade} · {ep.gor} · #{ep.pin}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+        <div class="egd-quiet-meta">
+          <span>{tdState.egdStatus.playerCount.toLocaleString()} EGD</span>
+          <button
+            type="button"
+            class="link-btn"
+            disabled={refreshingEgd}
+            onclick={refreshEgd}
+          >{refreshingEgd ? t('egdRefreshing', lang) : t('egdRefresh', lang)}</button>
+        </div>
+      </div>
+
+      <form onsubmit={handleAddWalkIn} class="walkin-grid">
+        <label class="mini-field">
+          <span>{t('lastName', lang)}</span>
+          <input class="input" bind:value={newLastName} required />
+        </label>
+        <label class="mini-field">
+          <span>{t('firstName', lang)}</span>
+          <input class="input" bind:value={newFirstName} />
+        </label>
+        <label class="mini-field">
+          <span>{t('rank', lang)}</span>
+          <input class="input mono" bind:value={newRankStr} required placeholder="1k" />
+        </label>
+        <label class="mini-field">
+          <span>{t('rating', lang)}</span>
+          <input class="input mono" bind:value={newRating} placeholder="auto" />
+        </label>
+        <label class="mini-field">
+          <span>{t('country', lang)}</span>
+          <input class="input mono" bind:value={newCountry} maxlength="2" />
+        </label>
+        <label class="mini-field">
+          <span>{t('club', lang)}</span>
+          <input class="input" bind:value={newClub} />
+        </label>
+        <label class="mini-field">
+          <span>{t('egdPin', lang)}</span>
+          <input class="input mono" bind:value={newPin} />
+        </label>
+        <label class="mini-field">
+          <span>Status</span>
+          <select class="select" bind:value={newStatus}>
+            <option value="final">{t('confirmed', lang)}</option>
+            <option value="preliminary">{t('preliminary', lang)}</option>
+          </select>
+        </label>
+        <div class="walkin-submit">
+          <button type="submit" class="btn btn-primary" disabled={addingPlayer}>
+            {t('add', lang)}
+          </button>
+        </div>
+      </form>
+    </div>
+  {/if}
+
+  <!-- Collapsible CSV & OpenGotha XML Import Drawer -->
   {#if showImport}
     <div class="import-grid">
-      <div class="card">
+      <div class="drawer-panel import-box">
         <h4>{t('importCsv', lang)}</h4>
         <input type="file" accept=".csv,.txt" onchange={handleCsvFile} />
         <textarea
           class="textarea mono"
-          rows="5"
+          rows="4"
           bind:value={csvText}
           placeholder="lastName,firstName,rank,club,country,egdPin"
         ></textarea>
-        <button type="button" class="btn btn-primary btn-sm" disabled={importing} onclick={runCsvImport}>
-          {t('importCsv', lang)}
-        </button>
+        <div>
+          <button type="button" class="btn btn-primary btn-sm" disabled={importing} onclick={runCsvImport}>
+            {t('importCsv', lang)}
+          </button>
+        </div>
       </div>
 
-      <div class="card">
+      <div class="drawer-panel import-box">
         <h4>{t('importXml', lang)}</h4>
         <input type="file" accept=".xml" onchange={handleXmlFile} />
         <textarea
           class="textarea mono"
-          rows="5"
+          rows="4"
           bind:value={xmlText}
           placeholder="<Tournament>...</Tournament>"
         ></textarea>
@@ -547,72 +632,88 @@
           <label><input type="checkbox" bind:checked={xmlReplace} /> {t('replaceExisting', lang)}</label>
           <label><input type="checkbox" bind:checked={xmlImportConfig} /> {t('importConfigToo', lang)}</label>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" disabled={importing} onclick={runXmlImport}>
-          {t('importXml', lang)}
-        </button>
+        <div>
+          <button type="button" class="btn btn-primary btn-sm" disabled={importing} onclick={runXmlImport}>
+            {t('importXml', lang)}
+          </button>
+        </div>
       </div>
     </div>
   {/if}
 
   <!-- Player Check-in & Roster Table -->
-  <div class="card">
-    <div class="roster-bar">
-      <div class="roster-summary">
-        <strong>{confirmedCount}</strong> {t('confirmed', lang)} / <strong>{tdState.players.length}</strong> {t('all', lang)}
-      </div>
-      <div class="roster-filters">
-        <input class="input search-input" bind:value={filterText} placeholder={t('filterPlayers', lang)} />
-        <select class="select status-select" bind:value={statusFilter}>
-          <option value="all">{t('all', lang)}</option>
-          <option value="final">{t('confirmed', lang)}</option>
-          <option value="preliminary">{t('preliminary', lang)}</option>
-        </select>
-      </div>
-    </div>
-
-    <div class="table-wrap">
-      <table class="data-table">
-        <thead>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>{t('quickCheckIn', lang)}</th>
+          <th>{t('player', lang)}</th>
+          <th>{t('rank', lang)}</th>
+          <th>{t('rating', lang)}</th>
+          <th>{t('club', lang)}</th>
+          <th>{t('egdPin', lang)}</th>
+          <th>{t('participatingRounds', lang)}</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#if filteredPlayers.length === 0}
           <tr>
-            <th>{t('quickCheckIn', lang)}</th>
-            <th>{t('player', lang)}</th>
-            <th>{t('rank', lang)}</th>
-            <th>{t('rating', lang)}</th>
-            <th>{t('club', lang)}</th>
-            <th>{t('egdPin', lang)}</th>
-            <th>{t('participatingRounds', lang)}</th>
-            <th></th>
+            <td colspan="8" class="empty-cell">
+              {tdState.players.length === 0 ? t('noStandingsYet', lang) : t('noMatchingPlayers', lang)}
+            </td>
           </tr>
-        </thead>
-        <tbody>
+        {:else}
           {#each filteredPlayers as player (player.id)}
             {#if editingId === player.id}
               <tr class="edit-row">
                 <td colspan="8">
                   <div class="edit-grid">
-                    <input class="input" bind:value={editLastName} placeholder={t('lastName', lang)} />
-                    <input class="input" bind:value={editFirstName} placeholder={t('firstName', lang)} />
-                    <input class="input mono" bind:value={editRankStr} placeholder="1k" />
-                    <input class="input mono" type="number" bind:value={editRating} />
-                    <input class="input mono" bind:value={editCountry} maxlength="2" />
-                    <input class="input" bind:value={editClub} placeholder={t('club', lang)} />
-                    <input class="input mono" bind:value={editPin} placeholder={t('egdPin', lang)} />
-                    <input
-                      class="input mono"
-                      type="number"
-                      bind:value={editMmAdjust}
-                      title={t('mmAdjust', lang)}
-                    />
-                    <label class="sg-check">
-                      <input type="checkbox" bind:checked={editSupergroup} /> SG
+                    <label class="mini-field">
+                      <span>{t('lastName', lang)}</span>
+                      <input class="input" bind:value={editLastName} />
                     </label>
-                    <div class="edit-actions">
-                      <button type="button" class="btn btn-primary btn-sm" onclick={() => saveEdit(player)}>
-                        {t('save', lang)}
-                      </button>
-                      <button type="button" class="btn btn-sm" onclick={() => (editingId = null)}>
-                        {t('cancel', lang)}
-                      </button>
+                    <label class="mini-field">
+                      <span>{t('firstName', lang)}</span>
+                      <input class="input" bind:value={editFirstName} />
+                    </label>
+                    <label class="mini-field">
+                      <span>{t('rank', lang)}</span>
+                      <input class="input mono" bind:value={editRankStr} />
+                    </label>
+                    <label class="mini-field">
+                      <span>{t('rating', lang)}</span>
+                      <input class="input mono" type="number" bind:value={editRating} />
+                    </label>
+                    <label class="mini-field">
+                      <span>{t('country', lang)}</span>
+                      <input class="input mono" bind:value={editCountry} maxlength="2" />
+                    </label>
+                    <label class="mini-field">
+                      <span>{t('club', lang)}</span>
+                      <input class="input" bind:value={editClub} />
+                    </label>
+                    <label class="mini-field">
+                      <span>{t('egdPin', lang)}</span>
+                      <input class="input mono" bind:value={editPin} />
+                    </label>
+                    <label class="mini-field">
+                      <span>{t('mmAdjust', lang)}</span>
+                      <input class="input mono" type="number" bind:value={editMmAdjust} />
+                    </label>
+                    <div class="edit-footer">
+                      <label class="sg-check">
+                        <input type="checkbox" bind:checked={editSupergroup} />
+                        <span>{t('supergroup', lang)}</span>
+                      </label>
+                      <div class="edit-actions">
+                        <button type="button" class="btn btn-primary btn-sm" onclick={() => saveEdit(player)}>
+                          {t('save', lang)}
+                        </button>
+                        <button type="button" class="btn btn-sm" onclick={() => (editingId = null)}>
+                          {t('cancel', lang)}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </td>
@@ -638,8 +739,8 @@
                     <span class="badge badge-muted">MM {player.mmAdjust > 0 ? `+${player.mmAdjust}` : player.mmAdjust}</span>
                   {/if}
                 </td>
-                <td class="mono">{formatRank(player.rank)}</td>
-                <td class="mono">{player.rating}</td>
+                <td>{formatRank(player.rank)}</td>
+                <td class="muted">{player.rating}</td>
                 <td class="muted">{player.country}{player.club ? ` · ${player.club}` : ''}</td>
                 <td class="mono muted">{player.egdPin ?? '—'}</td>
                 <td>
@@ -660,89 +761,177 @@
                   <button type="button" class="btn btn-ghost btn-sm" onclick={() => startEdit(player)}>
                     {t('edit', lang)}
                   </button>
-                  <button type="button" class="btn btn-danger btn-sm" onclick={() => removePlayer(player)}>
-                    ×
-                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm delete-x"
+                    aria-label={t('delete', lang)}
+                    title={t('delete', lang)}
+                    onclick={() => removePlayer(player)}
+                  >×</button>
                 </td>
               </tr>
             {/if}
           {/each}
-        </tbody>
-      </table>
+        {/if}
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Collapsible Pair Constraints -->
+  <details class="constraints-details" open={tdState.constraints.length > 0}>
+    <summary class="constraints-summary">
+      <span>{t('pairConstraints', lang)}</span>
+      <span class="summary-count">({tdState.constraints.length})</span>
+    </summary>
+
+    <div class="constraints-body">
+      <form onsubmit={handleAddConstraint} class="constraint-form">
+        <select class="select" bind:value={conPlayerA} required>
+          <option value="">— {t('player', lang)} A —</option>
+          {#each tdState.players as p}
+            <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
+          {/each}
+        </select>
+        <select class="select" bind:value={conPlayerB} required>
+          <option value="">— {t('player', lang)} B —</option>
+          {#each tdState.players as p}
+            <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
+          {/each}
+        </select>
+        <select class="select" bind:value={conKind}>
+          <option value="forbidden">{t('forbidden', lang)}</option>
+          <option value="unwanted">{t('unwanted', lang)}</option>
+        </select>
+        <button type="submit" class="btn btn-sm">{t('add', lang)}</button>
+      </form>
+
+      {#if tdState.constraints.length > 0}
+        <div class="constraint-list">
+          {#each tdState.constraints as c}
+            <div class="constraint-item">
+              <span class="badge {c.kind === 'forbidden' ? 'badge-red' : 'badge-amber'}">
+                {c.kind === 'forbidden' ? t('forbidden', lang) : t('unwanted', lang)}
+              </span>
+              <span>{playerLabel(c.playerA)} ↔ {playerLabel(c.playerB)}</span>
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => removeConstraint(c.id)}>×</button>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
-  </div>
-
-  <!-- Pair Constraints -->
-  <div class="card">
-    <h3>{t('pairConstraints', lang)}</h3>
-    <form onsubmit={handleAddConstraint} class="constraint-form">
-      <select class="select" bind:value={conPlayerA} required>
-        <option value="">— {t('player', lang)} A —</option>
-        {#each tdState.players as p}
-          <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
-        {/each}
-      </select>
-      <select class="select" bind:value={conPlayerB} required>
-        <option value="">— {t('player', lang)} B —</option>
-        {#each tdState.players as p}
-          <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
-        {/each}
-      </select>
-      <select class="select" bind:value={conKind}>
-        <option value="forbidden">{t('forbidden', lang)}</option>
-        <option value="unwanted">{t('unwanted', lang)}</option>
-      </select>
-      <button type="submit" class="btn btn-sm">{t('add', lang)}</button>
-    </form>
-
-    {#if tdState.constraints.length > 0}
-      <div class="constraint-list">
-        {#each tdState.constraints as c}
-          <div class="constraint-item">
-            <span class="badge {c.kind === 'forbidden' ? 'badge-red' : 'badge-amber'}">
-              {c.kind === 'forbidden' ? t('forbidden', lang) : t('unwanted', lang)}
-            </span>
-            <span>{playerLabel(c.playerA)} ↔ {playerLabel(c.playerB)}</span>
-            <button type="button" class="btn btn-ghost btn-sm" onclick={() => removeConstraint(c.id)}>×</button>
-          </div>
-        {/each}
-      </div>
-    {/if}
-  </div>
+  </details>
 </div>
 
 <style>
   .reg-stack {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 12px;
   }
-  .card-head {
+
+  .roster-bar {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
+    align-items: center;
+    gap: 10px;
     flex-wrap: wrap;
-    margin-bottom: 12px;
   }
-  h3, h4 {
-    margin: 0 0 6px;
-    font-size: 16px;
+  .roster-summary {
+    font-size: 13.5px;
+    color: var(--ink);
   }
-  .egd-meta {
+  .roster-controls {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
   }
-  .head-actions {
+  .search-wrap {
+    position: relative;
+    width: 200px;
+    max-width: 100%;
+  }
+  .search-input {
+    width: 100%;
+    padding: 5px 26px 5px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+  }
+  .search-input:focus {
+    outline: 2px solid rgba(24, 24, 27, 0.14);
+    border-color: var(--ink);
+  }
+  .search-clear {
+    position: absolute;
+    right: 5px;
+    top: 50%;
+    transform: translateY(-50%);
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 4px;
+  }
+  .search-clear:hover {
+    color: var(--ink);
+  }
+  .status-select {
+    width: auto;
+    min-width: 120px;
+    padding: 5px 8px;
+    font-size: 13px;
+  }
+
+  .drawer-panel {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+  }
+  h4 {
+    margin: 0;
+    font-size: 14px;
+  }
+  .egd-search-row {
     display: flex;
-    gap: 8px;
+    align-items: center;
+    gap: 12px;
     flex-wrap: wrap;
+    margin-bottom: 10px;
   }
   .egd-search-box {
     position: relative;
-    margin-bottom: 10px;
+    flex: 1;
+    min-width: 220px;
+  }
+  .egd-quiet-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+  .link-btn {
+    border: none;
+    background: transparent;
+    padding: 0;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .link-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   .egd-dropdown {
     position: absolute;
@@ -769,71 +958,84 @@
     background: transparent;
     text-align: left;
     font: inherit;
-    font-size: 13.5px;
+    font-size: 13px;
     cursor: pointer;
   }
   .egd-option:hover {
     background: var(--accent-soft);
   }
+
+  .mini-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink-muted);
+  }
+  .mini-field .input,
+  .mini-field .select {
+    padding: 5px 8px;
+    font-size: 13px;
+  }
+
   .walkin-grid {
     display: grid;
-    grid-template-columns: 1.4fr 1.2fr 0.7fr 0.8fr 0.55fr 1fr 1fr 1fr auto;
+    grid-template-columns: 1.3fr 1.1fr 0.65fr 0.75fr 0.55fr 1fr 0.95fr 0.95fr auto;
     gap: 8px;
+    align-items: end;
+  }
+  .walkin-submit {
+    display: flex;
   }
   @media (max-width: 960px) {
     .walkin-grid {
       grid-template-columns: repeat(3, 1fr);
     }
   }
+  @media (max-width: 560px) {
+    .walkin-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+
   .import-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 14px;
+    gap: 12px;
   }
   @media (max-width: 820px) {
     .import-grid {
       grid-template-columns: 1fr;
     }
   }
-  .import-grid .card {
+  .import-box {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
   .import-opts {
     display: flex;
     gap: 14px;
-    font-size: 13px;
+    font-size: 12.5px;
     flex-wrap: wrap;
   }
-  .roster-bar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 12px;
+
+  .empty-cell {
+    color: var(--ink-muted);
+    padding: 16px 12px;
+    font-size: 13.5px;
   }
-  .roster-filters {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .search-input {
-    width: 220px;
-  }
-  .status-select {
-    width: 150px;
-  }
+
   .checkin-btn {
-    min-height: 36px;
-    padding: 4px 12px;
+    min-height: 30px;
+    padding: 3px 10px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
     background: var(--surface-subtle);
     color: var(--ink-muted);
     font: inherit;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
@@ -848,13 +1050,13 @@
     gap: 3px;
   }
   .r-pill {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
     border-radius: 5px;
     border: 1px solid var(--border-strong);
     background: var(--surface);
     color: var(--ink-muted);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     cursor: pointer;
     padding: 0;
@@ -868,26 +1070,89 @@
     white-space: nowrap;
     text-align: right;
   }
+  .delete-x {
+    color: var(--ink-muted);
+  }
+  .delete-x:hover {
+    color: var(--red);
+    background: var(--red-soft);
+  }
+
+  .edit-row td {
+    background: var(--surface-subtle);
+    padding: 12px;
+  }
   .edit-grid {
     display: grid;
-    grid-template-columns: 1.3fr 1.1fr 0.65fr 0.75fr 0.5fr 0.9fr 0.95fr 0.6fr auto auto;
-    gap: 6px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    align-items: end;
+  }
+  @media (max-width: 720px) {
+    .edit-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .edit-footer {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
     align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-top: 4px;
   }
   .sg-check {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    font-size: 12.5px;
-    white-space: nowrap;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--ink);
   }
   .edit-actions {
     display: flex;
-    gap: 4px;
+    gap: 6px;
+  }
+
+  .constraints-details {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .constraints-summary {
+    padding: 9px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .constraints-summary::-webkit-details-marker {
+    display: none;
+  }
+  .constraints-summary::before {
+    content: '▸';
+    font-size: 11px;
+    color: var(--ink-muted);
+    transition: transform 0.12s;
+  }
+  .constraints-details[open] .constraints-summary::before {
+    transform: rotate(90deg);
+  }
+  .summary-count {
+    font-weight: 400;
+    color: var(--ink-muted);
+  }
+  .constraints-body {
+    padding: 0 12px 12px;
   }
   .constraint-form {
     display: grid;
-    grid-template-columns: 1fr 1fr 150px auto;
+    grid-template-columns: 1fr 1fr 140px auto;
     gap: 8px;
     margin-bottom: 10px;
   }
@@ -913,8 +1178,5 @@
   }
   .muted {
     color: var(--ink-muted);
-  }
-  .small {
-    font-size: 12.5px;
   }
 </style>
