@@ -28,8 +28,23 @@
   const totalRounds = $derived(tdState.tournament.config.totalRounds);
   const isSwiss = $derived(tdState.tournament.config.system === 'swiss');
   const usesPrevOrder = $derived(
-    isSwiss || tdState.tournament.config.placementCriteria.includes('PREV'),
+    tdState.tournament.config.main.additionalPlacementCritSystem1 === 'PREV' ||
+      tdState.tournament.config.main.additionalPlacementCritSystem2 === 'PREV' ||
+      tdState.tournament.config.placementCriteria.includes('PREV'),
   );
+
+  function parseSeedField(raw: string): number | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (!/^\d+$/.test(trimmed)) {
+      throw new Error(t('invalidSeedError', lang));
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 999_999) {
+      throw new Error(t('invalidSeedError', lang));
+    }
+    return parsed;
+  }
 
   let filterText = $state('');
   let statusFilter = $state<'all' | 'final' | 'preliminary'>('all');
@@ -207,6 +222,7 @@
     feedback = null;
     try {
       const rank = parseRank(newRankStr);
+      const parsedSeed = usesPrevOrder ? parseSeedField(newSeed) : null;
       await apiJson(`/api/tournaments/${encodeURIComponent(slug)}/players`, {
         method: 'POST',
         body: JSON.stringify({
@@ -217,7 +233,7 @@
           country: newCountry,
           club: newClub,
           egdPin: newPin.trim() || undefined,
-          previousOrder: newSeed.trim() ? Number.parseInt(newSeed, 10) : undefined,
+          previousOrder: parsedSeed ?? undefined,
           status: newStatus,
         }),
       });
@@ -308,7 +324,8 @@
   async function saveEdit(player: StoredPlayer) {
     feedback = null;
     try {
-      const parsedSeed = editSeed.trim() ? Number.parseInt(editSeed, 10) : null;
+      const includeSeed = usesPrevOrder || player.previousOrder !== undefined;
+      const parsedSeed = includeSeed ? parseSeedField(editSeed) : undefined;
       await apiJson(
         `/api/tournaments/${encodeURIComponent(slug)}/players/${encodeURIComponent(player.id)}`,
         {
@@ -323,9 +340,7 @@
             egdPin: editPin.trim() || null,
             mmAdjust: Number(editMmAdjust),
             supergroup: editSupergroup,
-            ...(usesPrevOrder || player.previousOrder !== undefined
-              ? { previousOrder: parsedSeed }
-              : {}),
+            ...(includeSeed ? { previousOrder: parsedSeed } : {}),
             expectedVersion: player.version,
           }),
         },
@@ -600,7 +615,7 @@
         {#if usesPrevOrder}
           <label class="mini-field">
             <span>{t('seedOrder', lang)}</span>
-            <input class="input mono" type="number" min="1" bind:value={newSeed} placeholder="GoR" />
+            <input class="input mono" type="text" inputmode="numeric" bind:value={newSeed} placeholder="GoR" />
           </label>
         {/if}
         <label class="mini-field">
@@ -727,7 +742,7 @@
                     {#if usesPrevOrder || player.previousOrder !== undefined}
                       <label class="mini-field">
                         <span>{t('seedOrder', lang)}</span>
-                        <input class="input mono" type="number" min="1" bind:value={editSeed} placeholder="GoR" />
+                        <input class="input mono" type="text" inputmode="numeric" bind:value={editSeed} placeholder="GoR" />
                       </label>
                     {/if}
                     <div class="edit-footer">

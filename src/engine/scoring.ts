@@ -469,7 +469,7 @@ export function evalScalarCriterion(
     case 'CUSSW':
       return entry.cussw;
     case 'PREV':
-      return entry.player.previousOrder !== undefined ? -entry.player.previousOrder : -1_000_000;
+      return entry.player.previousOrder !== undefined ? -entry.player.previousOrder : -1_000_000_000;
     case 'LOTTERY':
       return lotteryValue(entry.player.id);
   }

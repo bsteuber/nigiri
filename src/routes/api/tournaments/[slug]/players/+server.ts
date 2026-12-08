@@ -64,7 +64,12 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
       mmAdjust: body.mmAdjust !== undefined ? Number(body.mmAdjust) : undefined,
       supergroup: body.supergroup,
       participatingRounds: body.participatingRounds,
-      previousOrder: body.previousOrder,
+      previousOrder:
+        body.previousOrder === undefined || body.previousOrder === null
+          ? body.previousOrder
+          : typeof body.previousOrder === 'number'
+            ? body.previousOrder
+            : Number.NaN,
     });
     return json({ player }, { status: 201 });
   } catch (err) {

@@ -46,7 +46,12 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) => {
         : null;
     }
     if (body.previousOrder !== undefined) {
-      patch.previousOrder = body.previousOrder === null ? null : Number(body.previousOrder);
+      patch.previousOrder =
+        body.previousOrder === null
+          ? null
+          : typeof body.previousOrder === 'number'
+            ? body.previousOrder
+            : Number.NaN;
     }
     if (body.expectedVersion !== undefined) {
       patch.expectedVersion = Number(body.expectedVersion);

@@ -291,7 +291,7 @@ export function importPlayersCsv(
         continue;
       }
       const parsedSeed = Number.parseInt(seedStr, 10);
-      if (!Number.isSafeInteger(parsedSeed) || parsedSeed < 1) {
+      if (!Number.isSafeInteger(parsedSeed) || parsedSeed < 1 || parsedSeed > 999_999) {
         errors.push({ rowNumber, message: `Invalid seed "${seedStr}"` });
         continue;
       }

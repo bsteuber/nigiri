@@ -573,27 +573,46 @@ function buildSparseCandidateEdges(
     }
   }
 
-  // 3. DUDD-aware cross-group targets between adjacent score groups (e.g. top-of-upper vs bottom-of-lower)
+  // 3. DUDD-aware cross-group targets between adjacent score groups (e.g. top-of-upper vs bottom-of-lower).
+  // Walk each side in DUDD preference order and add up to `targetCount` legal (non-forbidden, non-rematch)
+  // candidates so blocked top/bottom slices still expose the best available float without falling back to dense.
   const duddModes = resolveDuddModes(ctx.config, ctx.round);
   const sortedGroups = Array.from(ctx.groupIndices.keys()).sort((a, b) => b - a);
-  const pickDuddSlice = (members: number[], mode: DrawUpDownMode): number[] => {
-    const count = Math.min(members.length, Math.max(4, seedWindow));
-    if (count >= members.length) return members;
-    if (mode === 'top') return members.slice(0, count);
-    if (mode === 'bottom') return members.slice(members.length - count);
-    const start = Math.max(0, Math.floor((members.length - count) / 2));
-    return members.slice(start, start + count);
+  const orderByDudd = (members: number[], mode: DrawUpDownMode): number[] => {
+    if (mode === 'top') return members;
+    if (mode === 'bottom') return [...members].reverse();
+    const ordered: number[] = [];
+    const mid = Math.floor((members.length - 1) / 2);
+    ordered.push(members[mid]!);
+    for (let offset = 1; ordered.length < members.length; offset++) {
+      if (mid + offset < members.length) ordered.push(members[mid + offset]!);
+      if (mid - offset >= 0) ordered.push(members[mid - offset]!);
+    }
+    return ordered;
   };
-  for (let k = 0; k + 1 < sortedGroups.length; k++) {
-    const upperMembers = ctx.groupIndices.get(sortedGroups[k]!)!;
-    const lowerMembers = ctx.groupIndices.get(sortedGroups[k + 1]!)!;
-    const upperSlice = pickDuddSlice(upperMembers, duddModes.upper);
-    const lowerSlice = pickDuddSlice(lowerMembers, duddModes.lower);
-    for (const u of upperSlice) {
-      for (const v of lowerSlice) {
-        tryAdd(u, v);
+  const targetCount = Math.max(4, seedWindow);
+  const connectPreferred = (primary: number[], secondary: number[]) => {
+    const primaryLimit = Math.min(primary.length, targetCount);
+    for (let pIdx = 0; pIdx < primaryLimit; pIdx++) {
+      const a = primary[pIdx]!;
+      const idA = ctx.entries[a]!.player.id;
+      let cleanAdded = 0;
+      for (let sIdx = 0; sIdx < secondary.length && cleanAdded < targetCount; sIdx++) {
+        const b = secondary[sIdx]!;
+        const pk = pairKey(idA, ctx.entries[b]!.player.id);
+        if (!allowForbidden && ctx.forbiddenPairs.has(pk)) continue;
+        tryAdd(a, b);
+        if (!ctx.forbiddenPairs.has(pk) && !ctx.history.playedPairs.has(pk)) {
+          cleanAdded++;
+        }
       }
     }
+  };
+  for (let k = 0; k + 1 < sortedGroups.length; k++) {
+    const upperOrdered = orderByDudd(ctx.groupIndices.get(sortedGroups[k]!)!, duddModes.upper);
+    const lowerOrdered = orderByDudd(ctx.groupIndices.get(sortedGroups[k + 1]!)!, duddModes.lower);
+    connectPreferred(upperOrdered, lowerOrdered);
+    connectPreferred(lowerOrdered, upperOrdered);
   }
 
   return edges;
@@ -647,10 +666,17 @@ function buildPairingContext(
   const groupSizeOf = new Int32Array(n);
   const groupIndices = new Map<number, number[]>();
 
+  // In Swiss with roundDownScore=false (German Swiss), preserve half-point score groups so
+  // real jigo players (e.g. 0.5) pair among themselves instead of merging with 0-point players.
+  // In MacMahon, floor to whole points (matching OpenGotha/Pairgoth so absent 0.5s don't form isolated groups).
+  const useHalfPointGroups = config.system === 'swiss' && !config.main.roundDownScore;
+
   for (let i = 0; i < n; i++) {
     const e = sorted[i]!;
     const mainScore = config.system === 'macmahon' ? e.mms : e.nbw;
-    const g = Math.floor(mainScore + 1e-6);
+    const g = useHalfPointGroups
+      ? Math.round(mainScore * 2)
+      : Math.floor(mainScore + 1e-6);
     groupOf[i] = g;
     const list = groupIndices.get(g);
     if (list) list.push(i);
@@ -670,7 +696,7 @@ function buildPairingContext(
     const maxScore = config.macmahon.mmBar + 2 + (round - 1) - MIN_RANK;
     groupsCount = Math.max(1, 1 + Math.floor(maxScore - minScore));
   } else {
-    groupsCount = Math.max(1, round);
+    groupsCount = Math.max(1, useHalfPointGroups ? 2 * round : round);
   }
 
   const clubKeys = sorted.map((e) => normalizeClubKey(e.player.club));

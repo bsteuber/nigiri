@@ -18,8 +18,13 @@
 
   const slug = $derived(tdState.tournament.slug);
   const roundsStarted = $derived(tdState.rounds.length > 0);
+  const isLegacySwiss = $derived(
+    tdState.tournament.config.system === 'swiss' &&
+      tdState.tournament.config.main.seedSystem2 !== 'split_and_fold',
+  );
 
   let preset = $state<PresetId>('egf-macmahon');
+  const presetPending = $derived(preset !== tdState.tournament.preset);
   let name = $state('');
   let location = $state('');
   let country = $state('DE');
@@ -183,6 +188,13 @@
   });
 
   async function applyPresetDefaults() {
+    if (
+      roundsStarted &&
+      typeof window !== 'undefined' &&
+      !window.confirm(t('confirmApplyPresetAfterRounds', lang))
+    ) {
+      return;
+    }
     saving = true;
     feedback = null;
     try {
@@ -209,7 +221,6 @@
         method: 'PATCH',
         body: JSON.stringify({
           name,
-          preset,
           config: {
             name,
             location,
@@ -223,7 +234,7 @@
             macmahon: {
               mmBar: autoBar && !roundsStarted ? autoBarInfo.mmBar : parseRank(mmBarStr),
               mmFloor: parseRank(mmFloorStr),
-              autoBar: preset !== 'swiss' ? autoBar : false,
+              autoBar: tdState.tournament.config.system !== 'swiss' ? autoBar : false,
               supergroupEnabled,
             },
             handicap: {
@@ -309,18 +320,29 @@
             <option value="swiss">{t('presetSwiss', lang)}</option>
           </select>
         </label>
-        <button type="button" class="btn" disabled={saving} onclick={applyPresetDefaults}>
+        <button
+          type="button"
+          class="btn"
+          class:btn-primary={presetPending || (preset === 'swiss' && isLegacySwiss)}
+          disabled={saving}
+          onclick={applyPresetDefaults}
+        >
           {t('applyPreset', lang)}
         </button>
       </div>
       <div class="preset-summary">
         <span>
-          {#if preset === 'classic-macmahon'}
+          {#if preset === 'swiss' && !presetPending && isLegacySwiss}
+            {t('presetSummaryLegacySwiss', lang)}
+          {:else if preset === 'classic-macmahon'}
             {t('presetSummaryClassicMm', lang)}
           {:else if preset === 'swiss'}
             {t('presetSummarySwiss', lang)}
           {:else}
             {t('presetSummaryEgfMm', lang)}
+          {/if}
+          {#if presetPending}
+            {' '}<strong>{t('presetPendingHint', lang)}</strong>
           {/if}
         </span>
         <a href="/guide#presets" class="preset-guide-link">{t('guideLinkPresets', lang)}</a>

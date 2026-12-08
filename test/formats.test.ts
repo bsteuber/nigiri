@@ -214,11 +214,14 @@ describe('OpenGotha XML roundtrip', () => {
     expect(played.handicap).toBe(4);
     expect(played.result).toBe('black');
 
-    // Swiss export must re-import as Swiss
+    // Swiss export must re-import as Swiss and preserve player previousOrder seeds
     const swissCfg = createTournamentConfig('swiss', { name: 'Swiss Test', totalRounds: 4 });
-    const swissXml = exportOpenGothaXml(players.slice(0, 2), games.slice(0, 1), swissCfg);
+    const seededSwissPlayers = players.slice(0, 2).map((p, i) => ({ ...p, previousOrder: i + 1 }));
+    const swissXml = exportOpenGothaXml(seededSwissPlayers, games.slice(0, 1), swissCfg);
     const swissImp = importOpenGothaXml(swissXml);
     expect(swissImp.config.system).toBe('swiss');
+    expect(swissImp.players[0]!.previousOrder).toBe(1);
+    expect(swissImp.players[1]!.previousOrder).toBe(2);
 
     // Swiss XML without pairingType and with whitespace inside <PlacementParameterSet >
     const swissNoTypeXml = `

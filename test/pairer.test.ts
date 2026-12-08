@@ -184,6 +184,76 @@ describe('pairRound (MacMahon & Swiss)', () => {
     expect(r1Bye.byePlayerId).toBe('p2'); // seed #5
   });
 
+  test('German Swiss keeps 0.5 jigo players in their own pairing group and sparse DUDD handles blocked slices', () => {
+    const config = createTournamentConfig('swiss', { totalRounds: 5 });
+
+    // 8 players: 2 decisive games + 2 jigos in R1 -> NBW groups are {1.0: p1,p2}, {0.5: p3,p4,p5,p6}, {0.0: p7,p8}
+    const players8 = buildRoster(['3d', '3d', '3d', '3d', '3d', '3d', '3d', '3d']);
+    const r1Jigos: Game[] = [
+      { id: 'j1', round: 1, table: 1, whiteId: 'p1', blackId: 'p7', handicap: 0, result: 'white' },
+      { id: 'j2', round: 1, table: 2, whiteId: 'p2', blackId: 'p8', handicap: 0, result: 'white' },
+      { id: 'j3', round: 1, table: 3, whiteId: 'p3', blackId: 'p5', handicap: 0, result: 'jigo' },
+      { id: 'j4', round: 1, table: 4, whiteId: 'p4', blackId: 'p6', handicap: 0, result: 'jigo' },
+    ];
+    const r2 = pairRound(players8, r1Jigos, config, 2);
+    const scoreOf = new Map<string, number>([
+      ['p1', 1], ['p2', 1],
+      ['p3', 0.5], ['p4', 0.5], ['p5', 0.5], ['p6', 0.5],
+      ['p7', 0], ['p8', 0],
+    ]);
+    for (const g of r2.games) {
+      expect(scoreOf.get(g.whiteId)).toBe(scoreOf.get(g.blackId!));
+    }
+    expect(r2.warnings.filter((w) => w.code === 'REMATCH')).toHaveLength(0);
+
+    // 158-player R3 German Swiss sparse-vs-dense regression: two 79-player groups (NBW=1 vs NBW=0 via R1+R2),
+    // forbidding the preferred top 20 of upper vs bottom 20 of lower.
+    const players158 = buildRoster(Array.from({ length: 158 }, () => '1d'));
+    const prior158: Game[] = [];
+    // R1: p1..p79 beat p80..p158 (so p1..p79 have 1 win, p80..p158 have 0 wins; all played once).
+    for (let i = 0; i < 79; i++) {
+      prior158.push({
+        id: `s1-${i}`,
+        round: 1,
+        table: i + 1,
+        whiteId: players158[i]!.id,
+        blackId: players158[i + 79]!.id,
+        handicap: 0,
+        result: 'white',
+      });
+    }
+    const constraints: PairConstraint[] = [];
+    for (let u = 0; u < 20; u++) {
+      for (let l = 138; l < 158; l++) {
+        constraints.push({
+          playerA: players158[u]!.id,
+          playerB: players158[l]!.id,
+          kind: 'forbidden',
+        });
+      }
+    }
+    const sparseR3 = pairRound(players158, prior158, config, 3, { constraints });
+    const denseR3 = pairRound(players158, prior158, config, 3, { constraints, forceExactDense: true });
+    expect(sparseR3.stats.usedSparseBand).toBe(true);
+    expect(sparseR3.warnings).toHaveLength(0);
+    expect(denseR3.warnings).toHaveLength(0);
+
+    const upperSet = new Set(players158.slice(0, 79).map((p) => p.id));
+    const findCross = (games: Game[]) =>
+      games.find((g) => upperSet.has(g.whiteId) !== upperSet.has(g.blackId!))!;
+    const sparseCross = findCross(sparseR3.games);
+    const denseCross = findCross(denseR3.games);
+    const sparseFloatIds = [sparseCross.whiteId, sparseCross.blackId!];
+    const denseFloatIds = [denseCross.whiteId, denseCross.blackId!];
+    // Both dense and sparse should float an optimal boundary candidate (either p1 down or p158 up)
+    expect(
+      denseFloatIds.includes('p1') || denseFloatIds.includes('p158'),
+    ).toBe(true);
+    expect(
+      sparseFloatIds.includes('p1') || sparseFloatIds.includes('p158'),
+    ).toBe(true);
+  });
+
   test('assigns bye to lowest eligible player without repeating byes, and honors manual bye', () => {
     const players = buildRoster(['4d', '2d', '1k', '5k', '12k']);
     const config = createTournamentConfig('classic-macmahon', { totalRounds: 3 });

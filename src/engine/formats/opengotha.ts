@@ -218,6 +218,9 @@ export function exportOpenGothaXml(
       `registeringStatus="${status}"`,
       `smmsCorrection="${smms}"`,
     ];
+    if (p.previousOrder !== undefined) {
+      attrs.push(`previousOrder="${Math.round(p.previousOrder)}"`);
+    }
     lines.push(`    <Player ${attrs.join(' ')}/>`);
   }
 
@@ -487,6 +490,14 @@ export function importOpenGothaXml(xml: string): OpenGothaImportResult {
       }
     }
     const smms = Number.parseInt(a.smmsCorrection ?? '0', 10) || 0;
+    const parsedPrev =
+      a.previousOrder && /^\d+$/.test(a.previousOrder.trim())
+        ? Number.parseInt(a.previousOrder.trim(), 10)
+        : Number.NaN;
+    const previousOrder =
+      Number.isSafeInteger(parsedPrev) && parsedPrev >= 1 && parsedPrev <= 999_999
+        ? parsedPrev
+        : undefined;
     const player: Player = {
       id: `p${pIdx++}`,
       lastName: a.name ?? '',
@@ -499,6 +510,7 @@ export function importOpenGothaXml(xml: string): OpenGothaImportResult {
       status: a.registeringStatus === 'PRE' ? 'preliminary' : 'final',
       mmAdjust: smms !== 0 ? smms : undefined,
       participatingRounds,
+      previousOrder,
     };
     players.push(player);
     const key = canonicalOgKey(player.lastName, player.firstName);

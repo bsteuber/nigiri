@@ -118,6 +118,18 @@ const DICT = {
     de: 'Tabelle: Siege (NBW) → SOS → SOSOS. Gleichauf ohne Vorgabe und ohne Vereins-/Ländervermeidung. R1–2: Kreuzpaarung nach Setzliste (oder GoR), Mitte hoch/runter; ab R3: Faltpaarung nach SOS, Höchster runter / Niedrigster hoch. Aussetzen 0, Freilos +1.',
     en: 'Standings: Wins (NBW) → SOS → SOSOS. Even games with no handicap or club/country avoidance. R1–2: Cross (split & slip) by seed list (or GoR), middle draw-up/down; R3+: Fold by SOS, top drawn down / bottom drawn up. Absent 0, bye +1.',
   },
+  presetSummaryLegacySwiss: {
+    de: 'Aktive Konfiguration nutzt ältere Swiss-Regeln (Split & Slip alle Runden, Mitte hoch/runter). „Vorlage anwenden“ aktualisiert auf Deutsches Schweizer System (2× Kreuz, dann Falten).',
+    en: 'Stored config uses legacy Swiss rules (Split & Slip all rounds, middle draw-up/down). Click Apply Preset to switch to German Swiss (2× Cross, then Fold).',
+  },
+  presetPendingHint: {
+    de: 'Noch nicht angewendet — auf „Vorlage anwenden“ klicken.',
+    en: 'Not yet applied — click Apply Preset.',
+  },
+  confirmApplyPresetAfterRounds: {
+    de: 'Es wurden bereits Runden ausgelost. Vorlagen-Standardwerte wirklich auf dieses Turnier anwenden?',
+    en: 'Rounds have already been paired. Apply preset defaults to this tournament?',
+  },
   location: { de: 'Ort', en: 'Location' },
   country: { de: 'Land', en: 'Country' },
   startDate: { de: 'Startdatum', en: 'Start Date' },
@@ -188,6 +200,10 @@ const DICT = {
   mmAdjust: { de: 'MM-Korrektur', en: 'MM Adjust' },
   supergroup: { de: 'Supergruppe (+1)', en: 'Supergroup (+1)' },
   seedOrder: { de: 'Setzplatz', en: 'Seed #' },
+  invalidSeedError: {
+    de: 'Setzplatz muss eine ganze Zahl ab 1 sein (oder leer lassen).',
+    en: 'Seed must be a positive whole number (or leave blank).',
+  },
   participatingRounds: { de: 'Teilnahme-Runden', en: 'Rounds' },
   importCsv: { de: 'CSV importieren', en: 'Import CSV' },
   importXml: { de: 'OpenGotha XML importieren', en: 'Import OpenGotha XML' },

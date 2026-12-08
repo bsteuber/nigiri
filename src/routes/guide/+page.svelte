@@ -75,7 +75,7 @@
                 <td><strong>Punktegruppen beim Losen</strong></td>
                 <td>Ganzzahlige Gruppen (<code class="mono">floor</code>)</td>
                 <td>Ganzzahlige Gruppen (<code class="mono">floor(29,5) = 29</code>, keine halben Gruppen)</td>
-                <td>Ganzzahlige Gruppen (<code class="mono">floor</code>)</td>
+                <td>Halbpunkt-Gruppen (Jigo-Spieler bleiben in eigener 0,5-Gruppe)</td>
               </tr>
               <tr>
                 <td><strong>Auto-Top-Bar</strong></td>
@@ -318,20 +318,23 @@
             (<code class="mono">5×10¹¹</code>).
           </li>
           <li>
-            <strong>Punktegruppen (Main 1):</strong> Die Differenz zwischen ganzzahligen
-            Punktegruppen (<code class="mono">floor(MMS)</code> bzw. <code class="mono">floor(NBW)</code>)
-            wird konkav minimiert (<code class="mono">10¹¹</code>). So werden zwei Sprünge um je 1
-            Punkt deutlich gegenüber einem Sprung um 2 Punkte bevorzugt.
+            <strong>Punktegruppen (Main 1):</strong> Die Differenz zwischen Punktegruppen (im
+            MacMahon ganzzahlig über <code class="mono">floor(MMS)</code>; im Deutschen Schweizer
+            System in halben Punkten, damit Jigos zusammen bleiben) wird konkav minimiert
+            (<code class="mono">10¹¹</code>). So werden zwei Sprünge um je 1 Punkt deutlich gegenüber
+            einem Sprung um 2 Punkte bevorzugt.
           </li>
           <li>
             <strong>Hoch-/Runterlosen ausgleichen (DUDD, Main 2):</strong> Muss zwischen Gruppen
             gepaart werden (<code class="mono">10⁸</code>), bevorzugt Nigiri Spieler, die noch nicht
             in dieselbe Richtung gelost wurden, und gleicht frühere Auf-/Abwärtslosungen wieder aus.
-            Im MacMahon sowie in Runde 1–2 des Deutschen Schweizer Systems wird aus der <em>Mitte</em>
-            der jeweiligen Gruppe gelost; ab Runde 3 (Faltpaarung) wird gemäß DGoB-Regel der
-            SOS-<em>Höchste</em> herunter- und der SOS-<em>Niedrigste</em> heraufgelost. In
-            <em>Classic MacMahon</em> zählt auch ein halber Punkt Unterschied (z. B. 29,5 gegen 29,0)
-            als Richtung, sodass niemand wiederholt in dieselbe Richtung gelost wird.
+            Als gewichtete Positionspräferenz wird im MacMahon sowie in Runde 1–2 des Deutschen
+            Schweizer Systems die <em>Mitte</em> der jeweiligen Gruppe bevorzugt; ab Runde 3
+            (Faltpaarung) wird gemäß DGoB-Regel der SOS-<em>Höchste</em> zum Herunterlosen und der
+            SOS-<em>Niedrigste</em> zum Herauflosen bevorzugt (Vorauslosungs-Ausgleich,
+            Wiederholungsvermeidung und Setzgewichte wirken dabei mit). In <em>Classic MacMahon</em>
+            zählt auch ein halber Punkt Unterschied (z. B. 29,5 gegen 29,0) als Richtung, sodass
+            niemand wiederholt in dieselbe Richtung gelost wird.
           </li>
           <li>
             <strong>Setzen innerhalb der Gruppe (Main 3):</strong> Gewicht <code class="mono">5×10⁶</code>.
@@ -369,9 +372,10 @@
         <p>
           Bei ungerader aktiver Spielerzahl erhält der Spieler mit den wenigsten bisherigen Freilosen
           und dem niedrigsten aktuellen Punktestand das Freilos. Bei Punktgleichheit wählt Nigiri
-          zuerst die schwächste Spielstärke. Falls gesperrte Paare (<em>Forbidden</em>) existieren und
-          der erste Freilos-Kandidat ein gesperrtes Paar erzwingen würde, probiert Nigiri automatisch
-          die nächsten Kandidaten in Reihenfolge.
+          im MacMahon zuerst die schwächste Spielstärke, im Deutschen Schweizer System zuerst den
+          niedrigsten Setzplatz (bzw. ungesetzt), dann schwächsten Rang und GoR. Falls gesperrte
+          Paare (<em>Forbidden</em>) existieren und der erste Freilos-Kandidat ein gesperrtes Paar
+          erzwingen würde, probiert Nigiri automatisch die nächsten Kandidaten in Reihenfolge.
         </p>
 
         <h3>Entwurf &amp; Veröffentlichung</h3>
@@ -498,7 +502,7 @@
                 <td><strong>Pairing score groups</strong></td>
                 <td>Integer groups (<code class="mono">floor</code>)</td>
                 <td>Integer groups (<code class="mono">floor(29.5) = 29</code>, no isolated half-point groups)</td>
-                <td>Integer groups (<code class="mono">floor</code>)</td>
+                <td>Half-point groups (jigo players pair within their own 0.5 group)</td>
               </tr>
               <tr>
                 <td><strong>Auto Top Bar</strong></td>
@@ -734,20 +738,21 @@
             (<code class="mono">5×10¹¹</code>).
           </li>
           <li>
-            <strong>Score-group minimization (Main 1):</strong> Gaps between integer score groups
-            (<code class="mono">floor(MMS)</code> or <code class="mono">floor(NBW)</code>) are minimized
-            with a concave cost (<code class="mono">10¹¹</code>), preferring two 1-point gaps over one
-            2-point gap.
+            <strong>Score-group minimization (Main 1):</strong> Gaps between score groups (integer
+            <code class="mono">floor(MMS)</code> in MacMahon; half-point groups in German Swiss so
+            jigo players stay paired together) are minimized with a concave cost
+            (<code class="mono">10¹¹</code>), preferring two 1-point gaps over one 2-point gap.
           </li>
           <li>
             <strong>Draw-up / Draw-down balancing (DUDD, Main 2):</strong> Across different score
             groups (<code class="mono">10⁸</code>), Nigiri avoids drawing the same player up or down
-            repeatedly and compensates earlier draws. MacMahon and German Swiss Rounds 1–2 draw from
-            the <em>middle</em> of each group; German Swiss Round 3+ (Fold) follows DGoB rules by
-            drawing the highest-SOS player (<em>top</em>) down and the lowest-SOS player
-            (<em>bottom</em>) up. In <em>Classic MacMahon</em>, half-point score differences (e.g.
-            29.5 vs 29.0) also record draw direction so players are discouraged from being paired in
-            the same direction again.
+            repeatedly and compensates earlier draws. As a weighted position preference alongside
+            prior-float fairness, rematch avoidance, and in-group seeding, MacMahon and German Swiss
+            Rounds 1–2 prefer drawing from the <em>middle</em> of each group, while German Swiss
+            Round 3+ (Fold) follows DGoB rules by preferring the highest-SOS player (<em>top</em>) to
+            float down and the lowest-SOS player (<em>bottom</em>) to float up. In <em>Classic
+            MacMahon</em>, half-point score differences (e.g. 29.5 vs 29.0) also record draw direction
+            so players are discouraged from being paired in the same direction again.
           </li>
           <li>
             <strong>In-group seeding (Main 3):</strong> Weight <code class="mono">5×10⁶</code>.
@@ -782,7 +787,8 @@
         <h3>Bye Selection</h3>
         <p>
           With an odd number of active players, the bye goes to the player with the fewest previous
-          byes and lowest current score, breaking ties by weakest rank first. If forbidden-pair
+          byes and lowest current score. Equal-score ties pick the weakest rank first in MacMahon, and
+          the weakest seed (or unseeded), then weakest rank and GoR in German Swiss. If forbidden-pair
           constraints exist and the first bye choice would force a broken forbidden pair, Nigiri
           automatically tries the next bye candidates in order.
         </p>

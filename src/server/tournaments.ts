@@ -670,6 +670,14 @@ export interface AddPlayerInput {
   previousOrder?: number | null;
 }
 
+function parseStrictPreviousOrder(value: number | null | undefined): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 999_999) {
+    throw new ServiceError(400, 'invalid_seed', 'Seed must be a positive integer (1–999999)');
+  }
+  return value;
+}
+
 export function addPlayer(
   db: Database,
   tournament: TournamentRow,
@@ -700,13 +708,7 @@ export function addPlayer(
     input.participatingRounds,
     tournament.config.totalRounds,
   );
-  const previousOrder =
-    input.previousOrder !== undefined &&
-    input.previousOrder !== null &&
-    Number.isFinite(input.previousOrder) &&
-    Math.round(input.previousOrder) >= 1
-      ? Math.round(input.previousOrder)
-      : null;
+  const previousOrder = parseStrictPreviousOrder(input.previousOrder);
 
   const id = randomId('pl');
   const now = nowIso();
@@ -856,11 +858,7 @@ export function updatePlayer(
 
   const previousOrder =
     patch.previousOrder !== undefined
-      ? patch.previousOrder !== null &&
-        Number.isFinite(patch.previousOrder) &&
-        Math.round(patch.previousOrder) >= 1
-        ? Math.round(patch.previousOrder)
-        : null
+      ? parseStrictPreviousOrder(patch.previousOrder)
       : (existing.previousOrder ?? null);
 
   const now = nowIso();
@@ -1047,9 +1045,10 @@ export function importCsvIntoTournament(
 
       const previousOrder =
         p.previousOrder !== undefined &&
-        Number.isFinite(p.previousOrder) &&
-        Math.round(p.previousOrder) >= 1
-          ? Math.round(p.previousOrder)
+        Number.isInteger(p.previousOrder) &&
+        p.previousOrder >= 1 &&
+        p.previousOrder <= 999_999
+          ? p.previousOrder
           : null;
 
       stmt.run(
@@ -1265,7 +1264,7 @@ export function importXmlIntoTournament(
       `INSERT INTO players
         (id, tournament_id, last_name, first_name, rank, rating, country, club, egd_pin, status,
          mm_adjust, supergroup, participating_rounds_json, previous_order, version, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, 1, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?)`,
     );
 
     // Players appearing in games when publishCompletedRounds is requested must be final
@@ -1295,6 +1294,14 @@ export function importXmlIntoTournament(
       partRoundsByOldId.set(p.id, partRounds);
       if (status === 'final') anyPublicChange = true;
 
+      const xmlPrevOrder =
+        p.previousOrder !== undefined &&
+        Number.isInteger(p.previousOrder) &&
+        p.previousOrder >= 1 &&
+        p.previousOrder <= 999_999
+          ? p.previousOrder
+          : null;
+
       pStmt.run(
         newId,
         tournament.id,
@@ -1308,6 +1315,7 @@ export function importXmlIntoTournament(
         status,
         p.mmAdjust ?? 0,
         partRounds !== undefined ? JSON.stringify(partRounds) : null,
+        xmlPrevOrder,
         now,
         now,
       );

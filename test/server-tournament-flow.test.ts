@@ -107,6 +107,22 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
         expect(jonasImported.previousOrder).toBe(1);
         expect(milaImported.previousOrder).toBeUndefined();
 
+        // Strict previousOrder validation on updatePlayer (reject invalid, allow explicit null clear)
+        expect(() =>
+          updatePlayer(db, tournament, clara.id, td, { previousOrder: 0 }),
+        ).toThrow();
+        expect(() =>
+          updatePlayer(db, tournament, clara.id, td, { previousOrder: 1.5 }),
+        ).toThrow();
+        expect(() =>
+          updatePlayer(db, tournament, clara.id, td, { previousOrder: 1_000_000 }),
+        ).toThrow();
+        const clearedSeed = updatePlayer(db, tournament, clara.id, td, { previousOrder: null });
+        expect(clearedSeed.previousOrder).toBeUndefined();
+        const restoredSeed = updatePlayer(db, tournament, clara.id, td, { previousOrder: 2 });
+        expect(restoredSeed.previousOrder).toBe(2);
+        clara.version = restoredSeed.version;
+
         // Public view MUST NOT leak preliminary players
         let pub = getPublicTournamentState(db, 'pincer-3')!;
         expect(pub.players.length).toBe(0);
@@ -374,6 +390,10 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
           });
           expect(xmlSummary.importedPlayers).toBe(5);
           expect(xmlSummary.importedRounds).toBe(1);
+          const restoredPlayers = listPlayers(db, t2.id);
+          expect(restoredPlayers.find((p) => p.lastName === 'Becker')?.previousOrder).toBe(2);
+          expect(restoredPlayers.find((p) => p.lastName === 'Krause')?.previousOrder).toBe(1);
+          expect(restoredPlayers.find((p) => p.lastName === 'Weber')?.previousOrder).toBeUndefined();
           const t2AfterPub = getPublicTournamentState(db, 'backup-restore')!;
           expect(t2AfterPub.rounds.length).toBe(0);
           expect(t2AfterPub.players.length).toBe(0);
