@@ -48,6 +48,10 @@ const DICT = {
     en: 'Go Tournament Pairing & Live Results',
   },
   dashboard: { de: 'Turniere', en: 'Tournaments' },
+  guideLinkPresets: {
+    de: 'Details zu Vorlagen & Auslosung →',
+    en: 'Preset & pairing details →',
+  },
   signIn: { de: 'Anmelden', en: 'Sign in' },
   signOut: { de: 'Abmelden', en: 'Sign out' },
   publicView: { de: 'Öffentliche Ansicht', en: 'Public View' },
@@ -99,8 +103,20 @@ const DICT = {
     en: 'EGF Standard MacMahon (MMS · EGFDC · SOS-1)',
   },
   presetSwiss: {
-    de: 'Swiss (NBW · SOSW · SOSOSW, Gleichauf)',
-    en: 'Swiss (NBW · SOSW · SOSOSW, Even Games)',
+    de: 'Deutsches Schweizer System (2× Kreuz, dann Falten · Gleichauf)',
+    en: 'German Swiss (2× Cross, then Fold · Even Games)',
+  },
+  presetSummaryEgfMm: {
+    de: 'Tabelle: MMS → EGFDC → SOS-1 → GoR → Los. Aussetzen: +0,5 MMS, Gesamtpunkte abgerundet (EGF-Regel; 1× Aussetzen = +0 auch für SOS, 2× = +1). Auslosung in Ganzzahl-Gruppen, Vorgabe −1 unter Bar/1d.',
+    en: 'Standings: MMS → EGFDC → SOS-1 → GoR → Lottery. Absent: +0.5 MMS, total rounded down (EGF rule; 1 absent = +0 incl. SOS, 2 absent = +1). Whole-point pairing groups, −1 handicap below bar/1d.',
+  },
+  presetSummaryClassicMm: {
+    de: 'Tabelle: ScoreX → SOS → SOSOS (MMS wird mit angezeigt). Aussetzen: +0 ScoreX, +0,5 MMS (zählt für SOS der Gegner; Auslosung rundet Gruppen ab). Vorgabe −2 unter Bar/1k.',
+    en: 'Standings: ScoreX → SOS → SOSOS (MMS shown alongside). Absent: +0 ScoreX, +0.5 MMS (counts for opponents’ SOS; pairing groups floor to whole points). −2 handicap below bar/1k.',
+  },
+  presetSummarySwiss: {
+    de: 'Tabelle: Siege (NBW) → SOS → SOSOS. Gleichauf ohne Vorgabe und ohne Vereins-/Ländervermeidung. R1–2: Kreuzpaarung nach Setzliste (oder GoR), Mitte hoch/runter; ab R3: Faltpaarung nach SOS, Höchster runter / Niedrigster hoch. Aussetzen 0, Freilos +1.',
+    en: 'Standings: Wins (NBW) → SOS → SOSOS. Even games with no handicap or club/country avoidance. R1–2: Cross (split & slip) by seed list (or GoR), middle draw-up/down; R3+: Fold by SOS, top drawn down / bottom drawn up. Absent 0, bye +1.',
   },
   location: { de: 'Ort', en: 'Location' },
   country: { de: 'Land', en: 'Country' },
@@ -171,6 +187,7 @@ const DICT = {
   egdPin: { de: 'EGD-PIN', en: 'EGD PIN' },
   mmAdjust: { de: 'MM-Korrektur', en: 'MM Adjust' },
   supergroup: { de: 'Supergruppe (+1)', en: 'Supergroup (+1)' },
+  seedOrder: { de: 'Setzplatz', en: 'Seed #' },
   participatingRounds: { de: 'Teilnahme-Runden', en: 'Rounds' },
   importCsv: { de: 'CSV importieren', en: 'Import CSV' },
   importXml: { de: 'OpenGotha XML importieren', en: 'Import OpenGotha XML' },

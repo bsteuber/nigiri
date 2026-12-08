@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { formatRank } from '../../engine/rank.ts';
-  import { evalScalarCriterion } from '../../engine/scoring.ts';
+  import { buildDisplayCriteria, evalScalarCriterion } from '../../engine/scoring.ts';
   import type { Criterion, RoundCell, StandingEntry } from '../../engine/types.ts';
   import type { PublicStandingEntry } from '../../server/public.ts';
   import { formatScore } from '$lib/format.ts';
@@ -99,13 +99,7 @@
     void tick().then(syncScrollState);
   });
 
-  const displayCriteria = $derived.by(() => {
-    const list = criteria.filter(
-      (c) => c !== 'NONE' && c !== 'EGFDC' && c !== 'PREV' && c !== 'LOTTERY',
-    );
-    if (!list.includes('NBW')) list.push('NBW');
-    return list;
-  });
+  const displayCriteria = $derived(buildDisplayCriteria(criteria));
 
   const desktopExtraCols = $derived((roundCount > 0 ? 2 : 1) + 1);
   const totalColumns = $derived(4 + roundCount + displayCriteria.length + desktopExtraCols);

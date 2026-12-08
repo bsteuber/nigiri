@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  buildDisplayCriteria,
   computeMmBase,
   computeStandings,
   createTournamentConfig,
@@ -281,5 +282,50 @@ describe('MacMahon scoring, ScoreX, SOS, and EGFDC', () => {
     expect(sA.scoreX).toBe(28.5);
     expect(sC.sososm).toBe(0); // bye round adds 0 to SOSOS
     expect(sD.sososm).toBe(28); // missed round adds mmBase * throughRound (28 * 1)
+  });
+
+  test('buildDisplayCriteria shows MMS right after ScoreX and keeps NBW without duplicating', () => {
+    expect(buildDisplayCriteria(['SCOREX', 'SOSM', 'SOSOSM'])).toEqual([
+      'SCOREX',
+      'MMS',
+      'SOSM',
+      'SOSOSM',
+      'NBW',
+    ]);
+    expect(buildDisplayCriteria(['SCOREX', 'MMS', 'SOSM'])).toEqual([
+      'SCOREX',
+      'MMS',
+      'SOSM',
+      'NBW',
+    ]);
+    expect(buildDisplayCriteria(['MMS', 'EGFDC', 'SOSMM1', 'RATING', 'LOTTERY'])).toEqual([
+      'MMS',
+      'SOSMM1',
+      'RATING',
+      'NBW',
+    ]);
+    expect(buildDisplayCriteria(['NBW', 'SOSW', 'SOSOSW'])).toEqual(['NBW', 'SOSW', 'SOSOSW']);
+  });
+
+  test('Swiss preset preserves 0.5 jigo while giving 0 for absent rounds and +1 for byes', () => {
+    const config = createTournamentConfig('swiss');
+    const a = makePlayer('A', '1d');
+    const b = makePlayer('B', '1d');
+    const c = makePlayer('C', '1d');
+    const d = makePlayer('D', '1d');
+    const games: Game[] = [
+      { id: 'g1', round: 1, table: 1, whiteId: 'A', blackId: 'B', handicap: 0, result: 'jigo' },
+      { id: 'b1', round: 1, table: 0, whiteId: 'C', blackId: null, handicap: 0, result: 'white' },
+    ];
+    const standings = computeStandings([a, b, c, d], games, config, 1);
+    const sA = standings.find((s) => s.player.id === 'A')!;
+    const sC = standings.find((s) => s.player.id === 'C')!;
+    const sD = standings.find((s) => s.player.id === 'D')!;
+
+    expect(sC.nbw).toBe(1);
+    expect(sA.nbw).toBe(0.5);
+    expect(sD.nbw).toBe(0);
+    expect(sC.place).toBeLessThan(sA.place);
+    expect(sA.place).toBeLessThan(sD.place);
   });
 });

@@ -52,8 +52,10 @@ Pure TypeScript module with zero DOM/DB/network dependencies, split into two dec
 
 ### Named Presets
 
-- **`egf-macmahon`** (default): Official EGF tie-break order (`MMS → EGFDC → SOS-1 → RATING → LOTTERY`), Auto Top Bar, family/club avoidance, separate pairing vs. standings criteria supported.
-- **`classic-macmahon`**: MacMahon pairing on `MMS` (`0.5` absent), standings on `ScoreX → SOS → SOSOS`, below-bar handicap reduction (`-1` or `-2` configurable, cap 9), Auto Top Bar + optional Supergroup.
+Detailed preset parameters, half-point / absent-round rules, and conscious differences from OpenGotha and Pairgoth are documented in [docs/presets-and-pairing.md](presets-and-pairing.md) and served in-app at `/guide`.
+
+- **`egf-macmahon`** (default): Official EGF tie-break order (`MMS → EGFDC → SOS-1 → RATING → LOTTERY`), `roundDownScore: true`, Auto Top Bar, family/club avoidance, separate pairing vs. standings criteria supported.
+- **`classic-macmahon`**: MacMahon pairing on `MMS` (`0.5` absent, `roundDownScore: false`, floored integer pairing groups), standings on `ScoreX → SOS → SOSOS` (with `MMS` displayed alongside `ScoreX`), below-bar handicap reduction (`-2` default, cap 9), Auto Top Bar + optional Supergroup.
 - **`swiss`**: Standard Swiss (`NBW → SOSW → SOSOSW`), even games, split-and-slip seeding.
 
 ## Interoperability & Print Views

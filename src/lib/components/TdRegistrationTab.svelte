@@ -26,6 +26,10 @@
 
   const slug = $derived(tdState.tournament.slug);
   const totalRounds = $derived(tdState.tournament.config.totalRounds);
+  const isSwiss = $derived(tdState.tournament.config.system === 'swiss');
+  const usesPrevOrder = $derived(
+    isSwiss || tdState.tournament.config.placementCriteria.includes('PREV'),
+  );
 
   let filterText = $state('');
   let statusFilter = $state<'all' | 'final' | 'preliminary'>('all');
@@ -86,6 +90,7 @@
   let newCountry = $state('DE');
   let newClub = $state('');
   let newPin = $state('');
+  let newSeed = $state('');
   let newStatus = $state<'final' | 'preliminary'>('final');
   let addingPlayer = $state(false);
 
@@ -100,6 +105,7 @@
   let editPin = $state('');
   let editMmAdjust = $state(0);
   let editSupergroup = $state(false);
+  let editSeed = $state('');
 
   // CSV & XML import
   let csvText = $state('');
@@ -211,6 +217,7 @@
           country: newCountry,
           club: newClub,
           egdPin: newPin.trim() || undefined,
+          previousOrder: newSeed.trim() ? Number.parseInt(newSeed, 10) : undefined,
           status: newStatus,
         }),
       });
@@ -219,6 +226,7 @@
       newRating = '';
       newClub = '';
       newPin = '';
+      newSeed = '';
       // Keep drawer open if user explicitly opened it or just added their first player
       if (addDrawerOverride === null) addDrawerOverride = true;
       await onRefresh();
@@ -294,11 +302,13 @@
     editPin = p.egdPin ?? '';
     editMmAdjust = p.mmAdjust ?? 0;
     editSupergroup = Boolean(p.supergroup);
+    editSeed = p.previousOrder !== undefined ? String(p.previousOrder) : '';
   }
 
   async function saveEdit(player: StoredPlayer) {
     feedback = null;
     try {
+      const parsedSeed = editSeed.trim() ? Number.parseInt(editSeed, 10) : null;
       await apiJson(
         `/api/tournaments/${encodeURIComponent(slug)}/players/${encodeURIComponent(player.id)}`,
         {
@@ -313,6 +323,9 @@
             egdPin: editPin.trim() || null,
             mmAdjust: Number(editMmAdjust),
             supergroup: editSupergroup,
+            ...(usesPrevOrder || player.previousOrder !== undefined
+              ? { previousOrder: parsedSeed }
+              : {}),
             expectedVersion: player.version,
           }),
         },
@@ -584,6 +597,12 @@
           <span>{t('egdPin', lang)}</span>
           <input class="input mono" bind:value={newPin} />
         </label>
+        {#if usesPrevOrder}
+          <label class="mini-field">
+            <span>{t('seedOrder', lang)}</span>
+            <input class="input mono" type="number" min="1" bind:value={newSeed} placeholder="GoR" />
+          </label>
+        {/if}
         <label class="mini-field">
           <span>Status</span>
           <select class="select" bind:value={newStatus}>
@@ -610,7 +629,9 @@
           class="textarea mono"
           rows="4"
           bind:value={csvText}
-          placeholder="lastName,firstName,rank,club,country,egdPin"
+          placeholder={isSwiss
+            ? 'lastName,firstName,rank,club,country,egdPin,seed'
+            : 'lastName,firstName,rank,club,country,egdPin'}
         ></textarea>
         <div>
           <button type="button" class="btn btn-primary btn-sm" disabled={importing} onclick={runCsvImport}>
@@ -697,15 +718,27 @@
                       <span>{t('egdPin', lang)}</span>
                       <input class="input mono" bind:value={editPin} />
                     </label>
-                    <label class="mini-field">
-                      <span>{t('mmAdjust', lang)}</span>
-                      <input class="input mono" type="number" bind:value={editMmAdjust} />
-                    </label>
-                    <div class="edit-footer">
-                      <label class="sg-check">
-                        <input type="checkbox" bind:checked={editSupergroup} />
-                        <span>{t('supergroup', lang)}</span>
+                    {#if !isSwiss}
+                      <label class="mini-field">
+                        <span>{t('mmAdjust', lang)}</span>
+                        <input class="input mono" type="number" bind:value={editMmAdjust} />
                       </label>
+                    {/if}
+                    {#if usesPrevOrder || player.previousOrder !== undefined}
+                      <label class="mini-field">
+                        <span>{t('seedOrder', lang)}</span>
+                        <input class="input mono" type="number" min="1" bind:value={editSeed} placeholder="GoR" />
+                      </label>
+                    {/if}
+                    <div class="edit-footer">
+                      {#if !isSwiss}
+                        <label class="sg-check">
+                          <input type="checkbox" bind:checked={editSupergroup} />
+                          <span>{t('supergroup', lang)}</span>
+                        </label>
+                      {:else}
+                        <span></span>
+                      {/if}
                       <div class="edit-actions">
                         <button type="button" class="btn btn-primary btn-sm" onclick={() => saveEdit(player)}>
                           {t('save', lang)}
@@ -732,6 +765,9 @@
                 </td>
                 <td>
                   <strong>{player.lastName}</strong> {player.firstName}
+                  {#if player.previousOrder !== undefined}
+                    <span class="badge badge-muted">#{player.previousOrder}</span>
+                  {/if}
                   {#if player.supergroup}
                     <span class="badge badge-blue">SG</span>
                   {/if}

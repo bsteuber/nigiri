@@ -101,6 +101,21 @@ interface PairingContext {
   rng: () => number;
 }
 
+function resolveDuddModes(
+  config: TournamentConfig,
+  round: number,
+): { upper: DrawUpDownMode; lower: DrawUpDownMode } {
+  const useSystem1 = round <= config.main.lastRoundForSeedSystem1;
+  return {
+    upper: useSystem1
+      ? (config.main.drawUpDownUpperModeSystem1 ?? config.main.drawUpDownUpperMode)
+      : config.main.drawUpDownUpperMode,
+    lower: useSystem1
+      ? (config.main.drawUpDownLowerModeSystem1 ?? config.main.drawUpDownLowerMode)
+      : config.main.drawUpDownLowerMode,
+  };
+}
+
 function pairingCompare(
   a: StandingEntry,
   b: StandingEntry,
@@ -118,6 +133,13 @@ function pairingCompare(
     const va = evalScalarCriterion(a, additionalCrit, useDeclaredRank);
     const vb = evalScalarCriterion(b, additionalCrit, useDeclaredRank);
     if (va !== vb) return vb - va;
+    // When PREV is the seed criterion and players have no custom seed (or tie),
+    // fall back to GoR rating before alphabetical name.
+    if (additionalCrit === 'PREV') {
+      const ra = evalScalarCriterion(a, 'RATING', useDeclaredRank);
+      const rb = evalScalarCriterion(b, 'RATING', useDeclaredRank);
+      if (ra !== rb) return rb - ra;
+    }
   }
   const na = fullName(a.player);
   const nb = fullName(b.player);
@@ -134,7 +156,7 @@ function byeWeight(e: StandingEntry, config: TournamentConfig): number {
   return effRank + 40 * e.nbw + e.byeCount * 10000;
 }
 
-/** Order bye candidates from most-preferred (lowest byeWeight) to least-preferred. */
+/** Order bye candidates from most-preferred (lowest score / weakest seed) to least-preferred. */
 function rankByeCandidates(
   entries: StandingEntry[],
   config: TournamentConfig,
@@ -143,6 +165,27 @@ function rankByeCandidates(
   if (manualByePlayerId) {
     const found = entries.find((e) => e.player.id === manualByePlayerId);
     if (found) return [found];
+  }
+  if (config.system === 'swiss') {
+    return [...entries].sort((a, b) => {
+      if (a.byeCount !== b.byeCount) return a.byeCount - b.byeCount;
+      if (a.nbw !== b.nbw) return a.nbw - b.nbw;
+      if (
+        config.main.additionalPlacementCritSystem1 === 'PREV' ||
+        config.main.additionalPlacementCritSystem2 === 'PREV'
+      ) {
+        const pa = evalScalarCriterion(a, 'PREV', config.useDeclaredRank);
+        const pb = evalScalarCriterion(b, 'PREV', config.useDeclaredRank);
+        // Lower PREV score = weaker seed (higher seed # or unseeded) -> preferred bye candidate
+        if (pa !== pb) return pa - pb;
+      }
+      const ra = effectiveRank(a.player.rank, a.player.rating, config.useDeclaredRank);
+      const rb = effectiveRank(b.player.rank, b.player.rating, config.useDeclaredRank);
+      if (ra !== rb) return ra - rb;
+      if (a.player.rating !== b.player.rating) return a.player.rating - b.player.rating;
+      const cmp = fullName(b.player).localeCompare(fullName(a.player));
+      return cmp !== 0 ? cmp : b.player.id.localeCompare(a.player.id);
+    });
   }
   return [...entries].sort((a, b) => {
     const wa = byeWeight(a, config);
@@ -335,15 +378,16 @@ function computeRawPairCost(ctx: PairingContext, i: number, j: number): number {
     if (scenario !== 0 && lower.drawnDown > 0 && lower.drawnDown > lower.drawnUp) scenario++;
 
     const duddUnit = config.main.drawUpDownWeight / 5;
+    const duddModes = resolveDuddModes(config, round);
     let duddScore =
       duddForGroup(
-        config.main.drawUpDownUpperMode,
+        duddModes.upper,
         placeInGroup[upperIdx]!,
         groupSizeOf[upperIdx]!,
         duddUnit,
       ) +
       duddForGroup(
-        config.main.drawUpDownLowerMode,
+        duddModes.lower,
         placeInGroup[lowerIdx]!,
         groupSizeOf[lowerIdx]!,
         duddUnit,
@@ -529,6 +573,29 @@ function buildSparseCandidateEdges(
     }
   }
 
+  // 3. DUDD-aware cross-group targets between adjacent score groups (e.g. top-of-upper vs bottom-of-lower)
+  const duddModes = resolveDuddModes(ctx.config, ctx.round);
+  const sortedGroups = Array.from(ctx.groupIndices.keys()).sort((a, b) => b - a);
+  const pickDuddSlice = (members: number[], mode: DrawUpDownMode): number[] => {
+    const count = Math.min(members.length, Math.max(4, seedWindow));
+    if (count >= members.length) return members;
+    if (mode === 'top') return members.slice(0, count);
+    if (mode === 'bottom') return members.slice(members.length - count);
+    const start = Math.max(0, Math.floor((members.length - count) / 2));
+    return members.slice(start, start + count);
+  };
+  for (let k = 0; k + 1 < sortedGroups.length; k++) {
+    const upperMembers = ctx.groupIndices.get(sortedGroups[k]!)!;
+    const lowerMembers = ctx.groupIndices.get(sortedGroups[k + 1]!)!;
+    const upperSlice = pickDuddSlice(upperMembers, duddModes.upper);
+    const lowerSlice = pickDuddSlice(lowerMembers, duddModes.lower);
+    for (const u of upperSlice) {
+      for (const v of lowerSlice) {
+        tryAdd(u, v);
+      }
+    }
+  }
+
   return edges;
 }
 
@@ -559,11 +626,16 @@ function buildPairingContext(
   unwantedPairs: Set<string>,
   randomSeed?: number,
 ): PairingContext {
-  const pairingCriteria = config.pairingPlacementCriteria ?? config.placementCriteria;
-  const additionalCrit =
-    round <= config.main.lastRoundForSeedSystem1
-      ? config.main.additionalPlacementCritSystem1
-      : config.main.additionalPlacementCritSystem2;
+  const useSystem1 = round <= config.main.lastRoundForSeedSystem1;
+  const mainScoreCrit: Criterion = config.system === 'macmahon' ? 'MMS' : 'NBW';
+  const pairingCriteria =
+    config.pairingPlacementCriteria ??
+    (useSystem1 && config.main.seedSystem1ByMainScoreOnly
+      ? [mainScoreCrit]
+      : config.placementCriteria);
+  const additionalCrit = useSystem1
+    ? config.main.additionalPlacementCritSystem1
+    : config.main.additionalPlacementCritSystem2;
 
   const sorted = [...entries].sort((a, b) =>
     pairingCompare(a, b, pairingCriteria, additionalCrit, config.useDeclaredRank),

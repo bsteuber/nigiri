@@ -167,6 +167,16 @@ const HEADER_ALIASES: Record<string, string[]> = {
   egdPin: ['egdpin', 'egfpin', 'pin', 'egdid', 'egfid'],
   status: ['status', 'confirmed', 'checkedin', 'anwesend'],
   rounds: ['rounds', 'participatingrounds', 'runden'],
+  previousOrder: [
+    'seed',
+    'setzplatz',
+    'setzliste',
+    'seedorder',
+    'previousorder',
+    'prev',
+    'startnr',
+    'startnummer',
+  ],
 };
 
 function resolveColumns(headers: string[]): Record<string, number> {
@@ -273,6 +283,21 @@ export function importPlayersCsv(
     const pinRaw = get('egdPin').replace(/\D/g, '');
     const egdPin = pinRaw.length === 8 ? pinRaw : undefined;
 
+    const seedStr = get('previousOrder');
+    let previousOrder: number | undefined;
+    if (seedStr) {
+      if (!/^\d+$/.test(seedStr)) {
+        errors.push({ rowNumber, message: `Invalid seed "${seedStr}"` });
+        continue;
+      }
+      const parsedSeed = Number.parseInt(seedStr, 10);
+      if (!Number.isSafeInteger(parsedSeed) || parsedSeed < 1) {
+        errors.push({ rowNumber, message: `Invalid seed "${seedStr}"` });
+        continue;
+      }
+      previousOrder = parsedSeed;
+    }
+
     players.push({
       id: `${idPrefix}-${i}`,
       lastName,
@@ -284,6 +309,7 @@ export function importPlayersCsv(
       egdPin,
       status,
       participatingRounds,
+      previousOrder,
     });
   }
 

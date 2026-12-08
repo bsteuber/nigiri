@@ -78,6 +78,23 @@ export function validatePlacementCriteria(criteria: ReadonlyArray<Criterion>): s
   return null;
 }
 
+/**
+ * Derive visible standings/walllist columns from placement criteria:
+ * drops non-tabular tie-breakers, always shows NBW, and shows MMS right after ScoreX
+ * so absent-round half-points feeding SOS and pairing remain visible.
+ */
+export function buildDisplayCriteria(placementCriteria: ReadonlyArray<Criterion>): Criterion[] {
+  const list = placementCriteria.filter(
+    (c) => c !== 'NONE' && c !== 'EGFDC' && c !== 'PREV' && c !== 'LOTTERY',
+  );
+  if (!list.includes('NBW')) list.push('NBW');
+  const scoreXIdx = list.indexOf('SCOREX');
+  if (scoreXIdx !== -1 && !list.includes('MMS')) {
+    list.splice(scoreXIdx + 1, 0, 'MMS');
+  }
+  return list;
+}
+
 export interface TournamentHistory {
   throughRound: number;
   entriesById: Map<string, StandingEntry>;

@@ -130,11 +130,20 @@ export interface MainCriteriaConfig {
   compensateDrawUpDown: boolean;
   drawUpDownUpperMode: DrawUpDownMode;
   drawUpDownLowerMode: DrawUpDownMode;
+  /** Optional draw-up/down override for Seed System 1 (rounds <= lastRoundForSeedSystem1). */
+  drawUpDownUpperModeSystem1?: DrawUpDownMode;
+  drawUpDownLowerModeSystem1?: DrawUpDownMode;
   /** Weight for in-group seeding (default 5e6). */
   seedingWeight: number;
   lastRoundForSeedSystem1: number;
   seedSystem1: SeedMethod;
   seedSystem2: SeedMethod;
+  /**
+   * When true and no explicit `pairingPlacementCriteria` is configured, rounds in Seed System 1
+   * order players by main score (`NBW`/`MMS`) followed directly by `additionalPlacementCritSystem1`
+   * (so early-round SOS differences from byes/absences do not disturb seed-list order).
+   */
+  seedSystem1ByMainScoreOnly?: boolean;
   additionalPlacementCritSystem1: Criterion;
   additionalPlacementCritSystem2: Criterion;
   /** MacMahon points awarded per missed round (default 0.5). */

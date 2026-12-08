@@ -138,7 +138,7 @@ export function createTournamentConfig(
       pairingPlacementCriteria: ['MMS', 'SOSM', 'RATING'],
     };
   } else {
-    // swiss
+    // swiss (German Swiss / DGoB championship rules: 2× Cross then Fold)
     presetConfig = {
       ...baseCommon,
       system: 'swiss',
@@ -152,17 +152,20 @@ export function createTournamentConfig(
         scoreWeight: 1e11,
         drawUpDownWeight: 1e8,
         compensateDrawUpDown: true,
-        drawUpDownUpperMode: 'middle',
-        drawUpDownLowerMode: 'middle',
+        drawUpDownUpperMode: 'top',
+        drawUpDownLowerMode: 'bottom',
+        drawUpDownUpperModeSystem1: 'middle',
+        drawUpDownLowerModeSystem1: 'middle',
         seedingWeight: 5e6,
         lastRoundForSeedSystem1: 2,
         seedSystem1: 'split_and_slip',
-        seedSystem2: 'split_and_slip',
-        additionalPlacementCritSystem1: 'RATING',
-        additionalPlacementCritSystem2: 'RATING',
+        seedSystem2: 'split_and_fold',
+        seedSystem1ByMainScoreOnly: true,
+        additionalPlacementCritSystem1: 'PREV',
+        additionalPlacementCritSystem2: 'PREV',
         mmsValueAbsent: 0,
         nbwValueAbsent: 0,
-        roundDownScore: true,
+        roundDownScore: false,
         sosValueAbsentUseBase: true,
       },
       secondary: {

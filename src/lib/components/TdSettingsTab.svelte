@@ -313,6 +313,18 @@
           {t('applyPreset', lang)}
         </button>
       </div>
+      <div class="preset-summary">
+        <span>
+          {#if preset === 'classic-macmahon'}
+            {t('presetSummaryClassicMm', lang)}
+          {:else if preset === 'swiss'}
+            {t('presetSummarySwiss', lang)}
+          {:else}
+            {t('presetSummaryEgfMm', lang)}
+          {/if}
+        </span>
+        <a href="/guide#presets" class="preset-guide-link">{t('guideLinkPresets', lang)}</a>
+      </div>
 
       <div class="grid-3" style="margin-top: 14px">
         <label class="field">
@@ -669,6 +681,26 @@
   }
   .supergroup-hint {
     margin: 8px 0 0;
+  }
+  .preset-summary {
+    margin-top: 8px;
+    padding: 8px 11px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--ink-muted);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px 12px;
+  }
+  .preset-guide-link {
+    font-weight: 500;
+    color: var(--ink);
+    white-space: nowrap;
   }
   .check-line {
     display: inline-flex;

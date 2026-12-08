@@ -680,8 +680,24 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     const pubPrintWallHtml = (await pubPrintWallRes.text()).split('<script>')[0]!;
     expect(pubPrintWallHtml).toContain('sheet-qr-footer');
     expect(pubPrintWallHtml).toContain('Live-Ergebnisse');
-    // Rounds appear before score columns on walllists
+    // Rounds appear before score columns on walllists, and MMS appears right after ScoreX
     expect(pubPrintWallHtml.indexOf('>R1<')).toBeLessThan(pubPrintWallHtml.indexOf('>ScoreX<'));
+    expect(pubPrintWallHtml.indexOf('>ScoreX<')).toBeGreaterThan(-1);
+    expect(pubPrintWallHtml.indexOf('>MMS<')).toBeGreaterThan(pubPrintWallHtml.indexOf('>ScoreX<'));
+    expect(pubPrintWallHtml.indexOf('>MMS<')).toBeLessThan(pubPrintWallHtml.indexOf('>SOS<'));
+
+    // Public guide page is served without auth in both German and English
+    const guideDeRes = await fetch(`${baseUrl}/guide`, { headers: { Cookie: 'nigiri_lang=de' } });
+    expect(guideDeRes.status).toBe(200);
+    const guideDeHtml = await guideDeRes.text();
+    expect(guideDeHtml).toContain('Vorlagen, Wertung &amp; Auslosung');
+    expect(guideDeHtml).toContain('Classic MacMahon');
+
+    const guideEnRes = await fetch(`${baseUrl}/guide`, { headers: { Cookie: 'nigiri_lang=en' } });
+    expect(guideEnRes.status).toBe(200);
+    const guideEnHtml = await guideEnRes.text();
+    expect(guideEnHtml).toContain('Presets, Scoring &amp; Pairing');
+    expect(guideEnHtml).toContain('EGF Standard');
 
     const pubPrintR2Res = await fetch(`${baseUrl}/p/live-http-cup/print/pairings/2`);
     expect(pubPrintR2Res.status).toBe(200);

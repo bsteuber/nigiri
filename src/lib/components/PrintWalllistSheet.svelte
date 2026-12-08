@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatRank } from '../../engine/rank.ts';
-  import { evalScalarCriterion } from '../../engine/scoring.ts';
+  import { buildDisplayCriteria, evalScalarCriterion } from '../../engine/scoring.ts';
   import type { Criterion, StandingEntry } from '../../engine/types.ts';
   import type { PublicStandingEntry } from '../../server/public.ts';
   import { formatDateRange, formatScore } from '$lib/format.ts';
@@ -78,13 +78,7 @@
     return chunks;
   });
 
-  const criteria = $derived.by(() => {
-    const list = placementCriteria.filter(
-      (c) => c !== 'NONE' && c !== 'EGFDC' && c !== 'PREV' && c !== 'LOTTERY',
-    );
-    if (!list.includes('NBW')) list.push('NBW');
-    return list;
-  });
+  const criteria = $derived(buildDisplayCriteria(placementCriteria));
 </script>
 
 <div

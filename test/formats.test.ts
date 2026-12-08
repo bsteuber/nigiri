@@ -298,5 +298,21 @@ describe('CSV pre-registration import', () => {
     expect(crRes.errors).toHaveLength(0);
     expect(crRes.players).toHaveLength(2);
     expect(crRes.players[1]!.lastName).toBe('Beta');
+
+    // Optional seed / Setzplatz column for German Swiss seeding
+    const seededCsv = [
+      'Nachname;Vorname;Rang;Setzplatz',
+      'Alpha;Anne;3d;2',
+      'Beta;Bob;3d;1',
+      'Gamma;Clara;2d;',
+      'BadSeed;Dan;1d;0',
+    ].join('\n');
+    const seededRes = importPlayersCsv(seededCsv);
+    expect(seededRes.players).toHaveLength(3);
+    expect(seededRes.players[0]!.previousOrder).toBe(2);
+    expect(seededRes.players[1]!.previousOrder).toBe(1);
+    expect(seededRes.players[2]!.previousOrder).toBeUndefined();
+    expect(seededRes.errors).toHaveLength(1);
+    expect(seededRes.errors[0]!.rowNumber).toBe(5);
   });
 });

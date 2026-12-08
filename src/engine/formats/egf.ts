@@ -1,6 +1,6 @@
 import { adjustedTimeSeconds, computeEgfClass } from '../gor.ts';
 import { formatRank } from '../rank.ts';
-import { computeStandings, evalScalarCriterion } from '../scoring.ts';
+import { computeStandings, buildDisplayCriteria, evalScalarCriterion } from '../scoring.ts';
 import type { Criterion, Game, Player, StandingEntry, TimeSystem, TournamentConfig } from '../types.ts';
 
 export { adjustedTimeSeconds, computeEgfClass };
@@ -155,13 +155,7 @@ export function exportEgfH9(
   // Always compute round tokens against the final exported row numbering (1..standings.length)
   const rowTokens = formatRoundTokensForRows(standings, games, throughRound);
 
-  const criteria: Criterion[] = [...config.placementCriteria].filter(
-    (c) => c !== 'NONE' && c !== 'EGFDC' && c !== 'PREV' && c !== 'LOTTERY',
-  );
-  if (!criteria.includes('NBW')) criteria.push('NBW');
-  if (criteria[0] === 'SCOREX' && !criteria.includes('MMS')) {
-    criteria.splice(1, 0, 'MMS');
-  }
+  const criteria = buildDisplayCriteria(config.placementCriteria);
 
   const egfClass = computeEgfClass(config.timeSystem, config.online);
   const ha = egfHandicapTag(config);

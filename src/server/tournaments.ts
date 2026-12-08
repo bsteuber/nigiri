@@ -701,7 +701,10 @@ export function addPlayer(
     tournament.config.totalRounds,
   );
   const previousOrder =
-    input.previousOrder !== undefined && input.previousOrder !== null && Number.isFinite(input.previousOrder)
+    input.previousOrder !== undefined &&
+    input.previousOrder !== null &&
+    Number.isFinite(input.previousOrder) &&
+    Math.round(input.previousOrder) >= 1
       ? Math.round(input.previousOrder)
       : null;
 
@@ -853,9 +856,11 @@ export function updatePlayer(
 
   const previousOrder =
     patch.previousOrder !== undefined
-      ? patch.previousOrder === null
-        ? null
-        : Math.round(patch.previousOrder)
+      ? patch.previousOrder !== null &&
+        Number.isFinite(patch.previousOrder) &&
+        Math.round(patch.previousOrder) >= 1
+        ? Math.round(patch.previousOrder)
+        : null
       : (existing.previousOrder ?? null);
 
   const now = nowIso();
@@ -995,7 +1000,7 @@ export function importCsvIntoTournament(
       `INSERT INTO players
         (id, tournament_id, last_name, first_name, rank, rating, country, club, egd_pin, status,
          mm_adjust, supergroup, participating_rounds_json, previous_order, version, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, NULL, 1, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 1, ?, ?)`,
     );
 
     for (const p of parsed.players) {
@@ -1040,6 +1045,13 @@ export function importCsvIntoTournament(
       const status: RegistrationStatus =
         options.allowFinalStatus && p.status === 'final' ? 'final' : 'preliminary';
 
+      const previousOrder =
+        p.previousOrder !== undefined &&
+        Number.isFinite(p.previousOrder) &&
+        Math.round(p.previousOrder) >= 1
+          ? Math.round(p.previousOrder)
+          : null;
+
       stmt.run(
         randomId('pl'),
         tournament.id,
@@ -1052,6 +1064,7 @@ export function importCsvIntoTournament(
         resolvedPin ?? null,
         status,
         partRounds !== undefined ? JSON.stringify(partRounds) : null,
+        previousOrder,
         now,
         now,
       );

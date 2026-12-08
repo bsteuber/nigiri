@@ -186,6 +186,7 @@
                 <option value="classic-macmahon">{t('presetClassicMm', lang)}</option>
                 <option value="swiss">{t('presetSwiss', lang)}</option>
               </select>
+              <a href="/guide#presets" class="preset-guide-hint">{t('guideLinkPresets', lang)}</a>
             </label>
 
             <div class="row-2">
@@ -317,6 +318,20 @@
   }
   .hero-actions {
     margin-top: 20px;
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .preset-guide-hint {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    margin-top: 2px;
+    align-self: flex-start;
+  }
+  .preset-guide-hint:hover {
+    color: var(--ink);
   }
   .dashboard-grid {
     display: grid;

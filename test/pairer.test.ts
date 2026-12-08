@@ -79,6 +79,111 @@ describe('pairRound (MacMahon & Swiss)', () => {
     expect(pairedIds).toEqual(['p1-p5', 'p2-p6', 'p3-p7', 'p4-p8']);
   });
 
+  test('German Swiss R1–2 uses Kreuzpaarung (split-and-slip) by seed list with middle/middle DUDD', () => {
+    // 10 players: explicit previousOrder reverses GoR order so we verify PREV overrides RATING.
+    // Seed order: p10 (#1), p9 (#2), p8 (#3), p7 (#4), p6 (#5), p5 (#6), p4 (#7), p3 (#8), p2 (#9), p1 (#10).
+    const players = buildRoster(['5d', '5d', '4d', '4d', '3d', '3d', '2d', '2d', '1d', '1d']).map(
+      (p, idx, arr) => ({ ...p, previousOrder: arr.length - idx }),
+    );
+    const config = createTournamentConfig('swiss', { totalRounds: 5 });
+
+    // Round 1: 1-6 (p10-p5), 2-7 (p9-p4), 3-8 (p8-p3), 4-9 (p7-p2), 5-10 (p6-p1)
+    const r1 = pairRound(players, [], config, 1);
+    const r1Pairs = r1.games.map((g) => [g.whiteId, g.blackId!].sort().join('-')).sort();
+    expect(r1Pairs).toEqual(['p1-p6', 'p10-p5', 'p2-p7', 'p3-p8', 'p4-p9']);
+
+    // Odd-group R2 middle/middle check: winners = #1,#2,#3,#4,#10 (p10,p9,p8,p7,p1), losers = #5,#6,#7,#8,#9 (p6,p5,p4,p3,p2).
+    // Middle of winners is #3 (p8), middle of losers is #7 (p4) — they did not meet in R1.
+    const winnersR1 = new Set(['p10', 'p9', 'p8', 'p7', 'p1']);
+    const r1Finished: Game[] = r1.games.map((g) => ({
+      ...g,
+      result: winnersR1.has(g.whiteId) ? 'white' : 'black',
+    }));
+    const r2 = pairRound(players, r1Finished, config, 2);
+    expect(r2.games.length).toBe(5);
+    expect(r2.warnings.filter((w) => w.code === 'REMATCH')).toHaveLength(0);
+    const crossGame = r2.games.find(
+      (g) => winnersR1.has(g.whiteId) !== winnersR1.has(g.blackId!),
+    )!;
+    expect([crossGame.whiteId, crossGame.blackId!].sort()).toEqual(['p4', 'p8']);
+
+    // R2 ignores R1 SOSW differences from an absentee so seed order stays pure in R2.
+    // p1 (#1) sat out R1 (NBW=0, SOSW=0); p5 (#5) and p6 (#6) lost R1 (NBW=0, SOSW=1).
+    // Ordered by seed [p1, p5, p6], middle is p5; if SOSW had sorted p1 last, middle would be p6.
+    const sixPlayers = buildRoster(['4d', '4d', '3d', '3d', '2d', '2d']);
+    sixPlayers[0]!.participatingRounds = [2, 3, 4, 5];
+    const r1WithAbsent: Game[] = [
+      { id: 'g1', round: 1, table: 1, whiteId: 'p2', blackId: 'p5', handicap: 0, result: 'white' },
+      { id: 'g2', round: 1, table: 2, whiteId: 'p3', blackId: 'p6', handicap: 0, result: 'white' },
+      { id: 'b1', round: 1, table: 0, whiteId: 'p4', blackId: null, handicap: 0, result: 'white' },
+    ];
+    const r2Abs = pairRound(sixPlayers, r1WithAbsent, config, 2);
+    const r2AbsCross = r2Abs.games.find((g) => {
+      const winners = new Set(['p2', 'p3', 'p4']);
+      return winners.has(g.whiteId) !== winners.has(g.blackId!);
+    })!;
+    expect([r2AbsCross.whiteId, r2AbsCross.blackId!].sort()).toEqual(['p3', 'p5']);
+  });
+
+  test('German Swiss R3+ uses Faltpaarung (1–4, 2–3 by SOS) and DGoB top/bottom DUDD', () => {
+    const config = createTournamentConfig('swiss', { totalRounds: 5 });
+
+    // Part A: Even 4-player top group (NBW=2) ordered [p1 (SOSW=2), p2 (SOSW=1), p3 (SOSW=1), p4 (SOSW=0)]
+    // Faltpaarung (split_and_fold) pairs 1-4 (p1-p4) and 2-3 (p2-p3), unlike split_and_slip (p1-p3, p2-p4).
+    const players12 = buildRoster(Array.from({ length: 12 }, () => '3d'));
+    const foldPrior: Game[] = [
+      { id: 'f1', round: 1, table: 1, whiteId: 'p1', blackId: 'p5', handicap: 0, result: 'white' },
+      { id: 'f2', round: 1, table: 2, whiteId: 'p2', blackId: 'p7', handicap: 0, result: 'white' },
+      { id: 'f3', round: 1, table: 3, whiteId: 'p3', blackId: 'p10', handicap: 0, result: 'white' },
+      { id: 'f4', round: 1, table: 4, whiteId: 'p4', blackId: 'p6', handicap: 0, result: 'white' },
+      { id: 'f5', round: 1, table: 5, whiteId: 'p9', blackId: 'p8', handicap: 0, result: 'white' },
+      { id: 'f6', round: 1, table: 6, whiteId: 'p11', blackId: 'p12', handicap: 0, result: 'white' },
+      { id: 'f7', round: 2, table: 1, whiteId: 'p1', blackId: 'p9', handicap: 0, result: 'white' },
+      { id: 'f8', round: 2, table: 2, whiteId: 'p2', blackId: 'p8', handicap: 0, result: 'white' },
+      { id: 'f9', round: 2, table: 3, whiteId: 'p3', blackId: 'p11', handicap: 0, result: 'white' },
+      { id: 'f10', round: 2, table: 4, whiteId: 'p4', blackId: 'p12', handicap: 0, result: 'white' },
+      { id: 'f11', round: 2, table: 5, whiteId: 'p5', blackId: 'p6', handicap: 0, result: 'white' },
+      { id: 'f12', round: 2, table: 6, whiteId: 'p7', blackId: 'p10', handicap: 0, result: 'white' },
+    ];
+    const r3Fold = pairRound(players12, foldPrior, config, 3);
+    const topGroupIds = new Set(['p1', 'p2', 'p3', 'p4']);
+    const topPairs = r3Fold.games
+      .filter((g) => topGroupIds.has(g.whiteId) && topGroupIds.has(g.blackId!))
+      .map((g) => [g.whiteId, g.blackId!].sort().join('-'))
+      .sort();
+    expect(topPairs).toEqual(['p1-p4', 'p2-p3']);
+
+    // Part B: Odd score groups in R3 (3 at NBW=2, 4 at NBW=1, 3 at NBW=0) -> DGoB top/bottom DUDD:
+    //   NBW=2: [p1 (SOSW=2, top), p2 (SOSW=1), p3 (SOSW=0)]
+    //   NBW=1: [p5 (SOSW=3, top), p4 (SOSW=2), p6 (SOSW=2), p7 (SOSW=1, bottom)]
+    //   NBW=0: [p8 (SOSW=3), p9 (SOSW=3), p10 (SOSW=3, lowest GoR, bottom)]
+    // Expected: p1 drawn down vs p7 drawn up; p5 drawn down vs p10 drawn up; remaining in-group pairs.
+    const players10 = buildRoster(Array.from({ length: 10 }, () => '2d'));
+    const duddPrior: Game[] = [
+      { id: 'd1', round: 1, table: 1, whiteId: 'p1', blackId: 'p4', handicap: 0, result: 'white' },
+      { id: 'd2', round: 1, table: 2, whiteId: 'p2', blackId: 'p5', handicap: 0, result: 'white' },
+      { id: 'd3', round: 1, table: 3, whiteId: 'p3', blackId: 'p8', handicap: 0, result: 'white' },
+      { id: 'd4', round: 1, table: 4, whiteId: 'p6', blackId: 'p9', handicap: 0, result: 'white' },
+      { id: 'd5', round: 1, table: 5, whiteId: 'p7', blackId: 'p10', handicap: 0, result: 'white' },
+      { id: 'd6', round: 2, table: 1, whiteId: 'p1', blackId: 'p6', handicap: 0, result: 'white' },
+      { id: 'd7', round: 2, table: 2, whiteId: 'p2', blackId: 'p9', handicap: 0, result: 'white' },
+      { id: 'd8', round: 2, table: 3, whiteId: 'p3', blackId: 'p10', handicap: 0, result: 'white' },
+      { id: 'd9', round: 2, table: 4, whiteId: 'p4', blackId: 'p8', handicap: 0, result: 'white' },
+      { id: 'd10', round: 2, table: 5, whiteId: 'p5', blackId: 'p7', handicap: 0, result: 'white' },
+    ];
+    const r3Dudd = pairRound(players10, duddPrior, config, 3);
+    const r3DuddPairs = r3Dudd.games.map((g) => [g.whiteId, g.blackId!].sort().join('-')).sort();
+    expect(r3DuddPairs).toEqual(['p1-p7', 'p10-p5', 'p2-p3', 'p4-p6', 'p8-p9']);
+
+    // Custom previousOrder also determines Swiss bye (weakest seed gets R1 bye)
+    const fiveSeeded = buildRoster(['3d', '3d', '3d', '3d', '3d']).map((p, i) => ({
+      ...p,
+      previousOrder: [3, 5, 1, 4, 2][i]!,
+    }));
+    const r1Bye = pairRound(fiveSeeded, [], config, 1);
+    expect(r1Bye.byePlayerId).toBe('p2'); // seed #5
+  });
+
   test('assigns bye to lowest eligible player without repeating byes, and honors manual bye', () => {
     const players = buildRoster(['4d', '2d', '1k', '5k', '12k']);
     const config = createTournamentConfig('classic-macmahon', { totalRounds: 3 });

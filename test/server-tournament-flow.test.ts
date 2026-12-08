@@ -85,12 +85,12 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
           tournament,
           td,
           [
-            'lastName,firstName,rank,club,country',
-            'Becker,Clara,2d,Chem,DE',
-            'Krause,Jonas,1k,Dres,DE',
-            'Weber,Mila,3k,Leip,DE',
-            'Hoffmann,Lukas,4k,Berl,DE',
-            'Schulz,Nora,6k,Jena,DE',
+            'lastName,firstName,rank,club,country,seed',
+            'Becker,Clara,2d,Chem,DE,2',
+            'Krause,Jonas,1k,Dres,DE,1',
+            'Weber,Mila,3k,Leip,DE,',
+            'Hoffmann,Lukas,4k,Berl,DE,',
+            'Schulz,Nora,6k,Jena,DE,',
           ].join('\n'),
         );
         expect(csvRes.importedCount).toBe(5);
@@ -98,9 +98,14 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
 
         const importedPlayers = listPlayers(db, tournament.id);
         const clara = importedPlayers.find((p) => p.lastName === 'Becker')!;
+        const jonasImported = importedPlayers.find((p) => p.lastName === 'Krause')!;
+        const milaImported = importedPlayers.find((p) => p.lastName === 'Weber')!;
         expect(clara.egdPin).toBe('10100001');
         expect(clara.rating).toBe(2215);
         expect(clara.status).toBe('preliminary');
+        expect(clara.previousOrder).toBe(2);
+        expect(jonasImported.previousOrder).toBe(1);
+        expect(milaImported.previousOrder).toBeUndefined();
 
         // Public view MUST NOT leak preliminary players
         let pub = getPublicTournamentState(db, 'pincer-3')!;
