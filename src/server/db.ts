@@ -191,53 +191,53 @@ export function openDatabase(dbPath: string = DEFAULT_DB_PATH): Database {
 }
 
 export function migrateDatabase(db: Database): void {
-  db.exec(SCHEMA_SQL);
+  const runMigration = db.transaction(() => {
+    db.exec(SCHEMA_SQL);
 
-  // Additive column migrations for existing databases
-  const tournamentCols = new Set(
-    db.query<{ name: string }, []>('PRAGMA table_info(tournaments)').all().map((c) => c.name),
-  );
-  if (!tournamentCols.has('public_updated_at')) {
-    db.exec("ALTER TABLE tournaments ADD COLUMN public_updated_at TEXT NOT NULL DEFAULT ''");
-    db.exec("UPDATE tournaments SET public_updated_at = updated_at WHERE public_updated_at = ''");
-  }
+    // Additive column migrations for existing databases
+    const tournamentCols = new Set(
+      db.query<{ name: string }, []>('PRAGMA table_info(tournaments)').all().map((c) => c.name),
+    );
+    if (!tournamentCols.has('public_updated_at')) {
+      db.exec("ALTER TABLE tournaments ADD COLUMN public_updated_at TEXT NOT NULL DEFAULT ''");
+      db.exec("UPDATE tournaments SET public_updated_at = updated_at WHERE public_updated_at = ''");
+    }
 
-  const roundCols = new Set(
-    db.query<{ name: string }, []>('PRAGMA table_info(rounds)').all().map((c) => c.name),
-  );
-  if (!roundCols.has('draw_id')) {
-    db.exec("ALTER TABLE rounds ADD COLUMN draw_id TEXT NOT NULL DEFAULT ''");
-  }
-  if (!roundCols.has('version')) {
-    db.exec('ALTER TABLE rounds ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
-  }
+    const roundCols = new Set(
+      db.query<{ name: string }, []>('PRAGMA table_info(rounds)').all().map((c) => c.name),
+    );
+    if (!roundCols.has('draw_id')) {
+      db.exec("ALTER TABLE rounds ADD COLUMN draw_id TEXT NOT NULL DEFAULT ''");
+    }
+    if (!roundCols.has('version')) {
+      db.exec('ALTER TABLE rounds ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
+    }
 
-  const gameCols = new Set(
-    db.query<{ name: string }, []>('PRAGMA table_info(games)').all().map((c) => c.name),
-  );
-  if (gameCols.has('komi')) {
-    db.exec('ALTER TABLE games DROP COLUMN komi');
-  }
+    const gameCols = new Set(
+      db.query<{ name: string }, []>('PRAGMA table_info(games)').all().map((c) => c.name),
+    );
+    if (gameCols.has('komi')) {
+      db.exec('ALTER TABLE games DROP COLUMN komi');
+    }
 
-  // Schema v4: drop global admin privileges & migrate legacy 'admin' invites to 'signup'
-  const userCols = new Set(
-    db.query<{ name: string }, []>('PRAGMA table_info(users)').all().map((c) => c.name),
-  );
-  if (userCols.has('is_admin')) {
-    db.exec('ALTER TABLE users DROP COLUMN is_admin');
-  }
+    // Schema v4: drop global admin privileges & migrate legacy 'admin' invites to 'signup'
+    const userCols = new Set(
+      db.query<{ name: string }, []>('PRAGMA table_info(users)').all().map((c) => c.name),
+    );
+    if (userCols.has('is_admin')) {
+      db.exec('ALTER TABLE users DROP COLUMN is_admin');
+    }
 
-  const inviteCols = new Set(
-    db.query<{ name: string }, []>('PRAGMA table_info(invites)').all().map((c) => c.name),
-  );
-  const invitesTableSql =
-    db
-      .query<{ sql: string | null }, []>(
-        `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'invites'`,
-      )
-      .get()?.sql ?? '';
-  if (inviteCols.has('grant_admin') || invitesTableSql.includes("'admin'")) {
-    const migrateInvites = db.transaction(() => {
+    const inviteCols = new Set(
+      db.query<{ name: string }, []>('PRAGMA table_info(invites)').all().map((c) => c.name),
+    );
+    const invitesTableSql =
+      db
+        .query<{ sql: string | null }, []>(
+          `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'invites'`,
+        )
+        .get()?.sql ?? '';
+    if (inviteCols.has('grant_admin') || invitesTableSql.includes("'admin'")) {
       db.exec(`
         CREATE TABLE invites_v4 (
           id TEXT PRIMARY KEY,
@@ -269,16 +269,17 @@ export function migrateDatabase(db: Database): void {
         CREATE INDEX IF NOT EXISTS idx_invites_tournament ON invites(tournament_id);
         CREATE INDEX IF NOT EXISTS idx_invites_creator ON invites(created_by, kind);
       `);
-    });
-    migrateInvites();
-  }
+    }
 
-  const existing = db
-    .query<{ value: string }, [string]>('SELECT value FROM meta WHERE key = ?')
-    .get('schema_version');
-  if (!existing || existing.value !== '4') {
-    setMeta(db, 'schema_version', '4');
-  }
+    const existing = db
+      .query<{ value: string }, [string]>('SELECT value FROM meta WHERE key = ?')
+      .get('schema_version');
+    if (!existing || existing.value !== '4') {
+      setMeta(db, 'schema_version', '4');
+    }
+  });
+
+  runMigration.immediate();
 }
 
 export function getMeta(db: Database, key: string): string | null {

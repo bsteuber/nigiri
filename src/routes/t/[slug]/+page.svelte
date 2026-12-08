@@ -93,8 +93,9 @@
 
   $effect(() => {
     const q = offlineQueue;
+    const paused = tournamentLocked;
     const unsubStore = q.state.subscribe((s) => (queueState = s));
-    const stopQueue = q.start();
+    const stopQueue = q.start({ paused });
     return () => {
       unsubStore();
       stopQueue();
@@ -192,7 +193,14 @@
               ● {t('statusOffline', lang)}{queueState.pendingCount > 0 ? ` (${queueState.pendingCount} ${t('statusPending', lang)})` : ''}
             </span>
           {:else if queueState.pendingCount > 0}
-            <button type="button" class="btn btn-sm" onclick={() => offlineQueue.flush()}>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={tournamentLocked}
+              onclick={() => {
+                if (!tournamentLocked) void offlineQueue.flush();
+              }}
+            >
               ↻ {queueState.pendingCount} {t('statusPending', lang)} · {t('syncNow', lang)}
             </button>
           {/if}
@@ -278,7 +286,10 @@
                 <button
                   type="button"
                   class="btn btn-danger btn-sm"
-                  onclick={() => offlineQueue.resolveConflictForceLocal(c.id)}
+                  disabled={tournamentLocked}
+                  onclick={() => {
+                    if (!tournamentLocked) void offlineQueue.resolveConflictForceLocal(c.id);
+                  }}
                 >{t('forceLocal', lang)}</button>
               {/if}
             </div>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { goto, invalidateAll } from '$app/navigation';
-  import { apiJson } from '$lib/api.ts';
+  import { ApiError, apiJson } from '$lib/api.ts';
   import { currentLang, t, type Lang } from '$lib/i18n.ts';
   import type { PageData } from './$types';
 
@@ -14,6 +14,18 @@
   let confirmPassword = $state('');
   let loading = $state(false);
   let errorMsg = $state('');
+
+  function localizeResetError(err: unknown): string {
+    if (err instanceof ApiError) {
+      if (err.code === 'invalid_reset' || err.code === 'reset_used' || err.code === 'reset_in_progress') {
+        return t('resetPasswordInvalid', lang);
+      }
+      if (err.code === 'weak_password') {
+        return t('passwordHint', lang);
+      }
+    }
+    return err instanceof Error ? err.message : String(err);
+  }
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
@@ -31,7 +43,7 @@
       await invalidateAll();
       await goto('/');
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : String(err);
+      errorMsg = localizeResetError(err);
     } finally {
       loading = false;
     }
@@ -43,14 +55,14 @@
     <h1>{t('resetPasswordTitle', lang)}</h1>
 
     {#if !data.reset}
-      <div class="alert alert-error">{t('resetPasswordInvalid', lang)}</div>
+      <div class="alert alert-error" role="alert">{t('resetPasswordInvalid', lang)}</div>
     {:else}
       <p class="muted account-line">
         {t('resetPasswordAccount', lang)}: <strong>{data.reset.name}</strong> ({data.reset.email})
       </p>
 
       {#if errorMsg}
-        <div class="alert alert-error" style="margin-bottom: 12px">{errorMsg}</div>
+        <div class="alert alert-error" role="alert" style="margin-bottom: 12px">{errorMsg}</div>
       {/if}
 
       <form onsubmit={handleSubmit} class="form-stack">
@@ -61,6 +73,7 @@
             type="password"
             bind:value={password}
             minlength="10"
+            maxlength="256"
             required
             autocomplete="new-password"
             placeholder={t('passwordHint', lang)}
@@ -73,6 +86,7 @@
             type="password"
             bind:value={confirmPassword}
             minlength="10"
+            maxlength="256"
             required
             autocomplete="new-password"
           />

@@ -18,7 +18,7 @@ export const GET: RequestHandler = ({ params, locals }) => {
 export const POST: RequestHandler = async ({ params, request, url, locals }) => {
   try {
     const db = getDb();
-    const tournament = requireTournamentOwner(db, params.slug, locals.user);
+    requireTournamentOwner(db, params.slug, locals.user);
     const body = await readJsonBody<{ email?: unknown; expiresInDays?: unknown }>(request);
 
     if (body.email !== undefined && body.email !== null && typeof body.email !== 'string') {
@@ -33,18 +33,26 @@ export const POST: RequestHandler = async ({ params, request, url, locals }) => 
     }
 
     const email = typeof body.email === 'string' && body.email.trim() ? body.email.trim() : null;
-    const invite = createInvite(db, {
-      kind: 'co_td',
-      tournamentId: tournament.id,
-      email,
-      createdBy: locals.user!.id,
-      expiresInDays,
+
+    // Atomically re-check owner role after reading request body and create the invite
+    const createTx = db.transaction(() => {
+      const tournament = requireTournamentOwner(db, params.slug, locals.user);
+      const invite = createInvite(db, {
+        kind: 'co_td',
+        tournamentId: tournament.id,
+        email,
+        createdBy: locals.user!.id,
+        expiresInDays,
+      });
+      logAudit(db, tournament.id, locals.user!.id, 'co_td_invite_created', {
+        inviteId: invite.id,
+        email,
+        expiresAt: invite.expiresAt,
+      });
+      return invite;
     });
-    logAudit(db, tournament.id, locals.user!.id, 'co_td_invite_created', {
-      inviteId: invite.id,
-      email,
-      expiresAt: invite.expiresAt,
-    });
+    const invite = createTx.immediate();
+
     const origin = getInviteBaseOrigin(request, url);
     return json(
       {

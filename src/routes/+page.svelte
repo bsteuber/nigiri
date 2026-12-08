@@ -46,6 +46,7 @@
   let inviteDays = $state(14);
   let inviteLoading = $state(false);
   let inviteError = $state('');
+  let createdInviteId = $state('');
   let createdInviteUrl = $state('');
   let copiedInvite = $state(false);
   let pendingInvitesOverride = $state<PendingInvite[] | null>(null);
@@ -59,17 +60,19 @@
   async function handleCreateInvite(e: Event) {
     e.preventDefault();
     inviteError = '';
+    createdInviteId = '';
     createdInviteUrl = '';
     copiedInvite = false;
     inviteLoading = true;
     try {
-      const res = await apiJson<{ inviteUrl: string }>('/api/invites', {
+      const res = await apiJson<{ id: string; inviteUrl: string }>('/api/invites', {
         method: 'POST',
         body: JSON.stringify({
           email: inviteEmail.trim() || null,
           expiresInDays: Number(inviteDays),
         }),
       });
+      createdInviteId = res.id;
       createdInviteUrl = res.inviteUrl;
       inviteEmail = '';
       await refreshPendingInvites();
@@ -94,6 +97,11 @@
     inviteError = '';
     try {
       await apiJson(`/api/invites/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (id === createdInviteId) {
+        createdInviteId = '';
+        createdInviteUrl = '';
+        copiedInvite = false;
+      }
       await refreshPendingInvites();
     } catch (err) {
       inviteError = err instanceof Error ? err.message : String(err);

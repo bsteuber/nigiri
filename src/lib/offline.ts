@@ -645,9 +645,10 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
     );
   }
 
-  function start(): () => void {
+  function start(options?: { paused?: boolean }): () => void {
+    const paused = options?.paused === true;
     void refreshCount().then(() => {
-      if (typeof navigator !== 'undefined' && navigator.onLine) {
+      if (!paused && typeof navigator !== 'undefined' && navigator.onLine) {
         void flush();
       }
     });
@@ -655,21 +656,23 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
     if (typeof window === 'undefined') return () => {};
     const onOnline = () => {
       state.update((s) => ({ ...s, online: true }));
-      void flush();
+      if (!paused) void flush();
     };
     const onOffline = () => {
       state.update((s) => ({ ...s, online: false }));
     };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
-    const interval = window.setInterval(() => {
-      if (navigator.onLine) void flush();
-    }, 15_000);
+    const interval = paused
+      ? null
+      : window.setInterval(() => {
+          if (navigator.onLine) void flush();
+        }, 15_000);
 
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
-      window.clearInterval(interval);
+      if (interval !== null) window.clearInterval(interval);
     };
   }
 

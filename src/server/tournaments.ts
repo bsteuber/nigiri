@@ -326,6 +326,7 @@ export function listTournamentsForUser(db: Database, user: AuthUser): Tournament
         confirmed_count: number;
         max_round: number;
         published_round_count: number;
+        draft_round_count: number;
         published_game_count: number;
         unknown_published_games: number;
         my_role: TournamentRole;
@@ -338,6 +339,7 @@ export function listTournamentsForUser(db: Database, user: AuthUser): Tournament
               (SELECT COUNT(*) FROM players p WHERE p.tournament_id = t.id AND p.status = 'final') AS confirmed_count,
               COALESCE((SELECT MAX(r.round_number) FROM rounds r WHERE r.tournament_id = t.id), 0) AS max_round,
               (SELECT COUNT(*) FROM rounds r WHERE r.tournament_id = t.id AND r.status = 'published') AS published_round_count,
+              (SELECT COUNT(*) FROM rounds r WHERE r.tournament_id = t.id AND r.status = 'draft') AS draft_round_count,
               (SELECT COUNT(*) FROM games g
                JOIN rounds r ON r.tournament_id = g.tournament_id AND r.round_number = g.round_number
                WHERE g.tournament_id = t.id AND r.status = 'published') AS published_game_count,
@@ -363,6 +365,7 @@ export function listTournamentsForUser(db: Database, user: AuthUser): Tournament
       lifecycleStatus: getTournamentLifecycleStatus({
         totalRounds: mapped.config.totalRounds,
         publishedRoundCount: r.published_round_count,
+        draftRoundCount: r.draft_round_count,
         publishedGameCount: r.published_game_count,
         unknownPublishedGames: r.unknown_published_games,
         endDate: mapped.config.endDate,
@@ -414,6 +417,21 @@ function sanitizePublicResultsUrl(raw: unknown): string | undefined {
   return serialized;
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function sanitizeIsoDate(raw: unknown, fieldName: string): string {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw !== 'string') {
+    throw new ServiceError(400, 'invalid_date', `${fieldName} must be an ISO date string (YYYY-MM-DD)`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!ISO_DATE_RE.test(trimmed) || !Number.isFinite(Date.parse(`${trimmed}T00:00:00.000Z`))) {
+    throw new ServiceError(400, 'invalid_date', `${fieldName} must be a valid YYYY-MM-DD date`);
+  }
+  return trimmed;
+}
+
 function sanitizeConfig(config: TournamentConfig): TournamentConfig {
   const totalRounds = Math.max(1, Math.min(20, Math.round(config.totalRounds || 5)));
   const mmFloor = Math.max(MIN_RANK, Math.min(MAX_RANK, Math.round(config.macmahon.mmFloor)));
@@ -426,6 +444,8 @@ function sanitizeConfig(config: TournamentConfig): TournamentConfig {
   );
   const evenKomi = validateKomiInput(config.handicap.evenKomi, 'evenKomi');
   const handicapKomi = validateKomiInput(config.handicap.handicapKomi, 'handicapKomi');
+  const startDate = sanitizeIsoDate(config.startDate, 'startDate');
+  const endDate = sanitizeIsoDate(config.endDate, 'endDate');
   const critErr = validatePlacementCriteria(config.placementCriteria);
   if (critErr) {
     throw new ServiceError(400, 'invalid_criteria', critErr);
@@ -440,9 +460,13 @@ function sanitizeConfig(config: TournamentConfig): TournamentConfig {
   const { publicResultsUrl: _ignoredPublicUrl, ...restConfig } = config;
   return {
     ...restConfig,
-    name: config.name.trim() || 'Go Tournament',
-    location: config.location.trim(),
-    country: (config.country || 'DE').trim().toUpperCase().slice(0, 2) || 'DE',
+    name: (typeof config.name === 'string' ? config.name : '').trim() || 'Go Tournament',
+    location: (typeof config.location === 'string' ? config.location : '').trim(),
+    country:
+      (typeof config.country === 'string' ? config.country : 'DE').trim().toUpperCase().slice(0, 2) ||
+      'DE',
+    startDate,
+    endDate,
     totalRounds,
     useDeclaredRank: config.useDeclaredRank !== false,
     ...(publicResultsUrl ? { publicResultsUrl } : {}),
@@ -545,13 +569,19 @@ export function updateTournamentSettings(
     if (!current) {
       throw new ServiceError(404, 'not_found', 'Tournament not found');
     }
+    if (!getTournamentRole(db, current.id, user.id)) {
+      throw new ServiceError(403, 'forbidden', 'You do not have director access to this tournament');
+    }
     updatedSlug = current.slug;
     updatedPublishedRound = current.publishedRound;
 
-    const roundCountRow = db
-      .query<{ c: number }, [string]>('SELECT COUNT(*) AS c FROM rounds WHERE tournament_id = ?')
+    const roundInfoRow = db
+      .query<{ c: number; max_round: number }, [string]>(
+        'SELECT COUNT(*) AS c, COALESCE(MAX(round_number), 0) AS max_round FROM rounds WHERE tournament_id = ?',
+      )
       .get(current.id);
-    const hasRounds = (roundCountRow?.c ?? 0) > 0;
+    const hasRounds = (roundInfoRow?.c ?? 0) > 0;
+    const maxExistingRound = roundInfoRow?.max_round ?? 0;
     const frozenBar = current.config.macmahon.mmBar;
 
     const nextPreset = patch.preset ? parsePreset(patch.preset) : current.preset;
@@ -630,6 +660,13 @@ export function updateTournamentSettings(
     }
 
     const sanitized = sanitizeConfig(merged);
+    if (maxExistingRound > 0 && sanitized.totalRounds < maxExistingRound) {
+      throw new ServiceError(
+        400,
+        'invalid_total_rounds',
+        `Total rounds cannot be less than existing Round ${maxExistingRound}`,
+      );
+    }
     const now = nowIso();
 
     db.query(
@@ -648,12 +685,32 @@ export function updateTournamentSettings(
   return getTournamentById(db, tournament.id)!;
 }
 
-export function deleteTournament(db: Database, tournament: TournamentRow, user: AuthUser): void {
-  const role = getTournamentRole(db, tournament.id, user.id);
-  if (role !== 'owner') {
-    throw new ServiceError(403, 'owner_required', 'Only a tournament owner can delete it');
-  }
-  db.query('DELETE FROM tournaments WHERE id = ?').run(tournament.id);
+export function deleteTournament(
+  db: Database,
+  tournament: TournamentRow,
+  user: AuthUser,
+  options?: { confirmSlug?: string },
+): void {
+  const tx = db.transaction(() => {
+    const current = getTournamentById(db, tournament.id);
+    if (!current) {
+      throw new ServiceError(404, 'not_found', 'Tournament not found');
+    }
+    const role = getTournamentRole(db, current.id, user.id);
+    if (role !== 'owner') {
+      throw new ServiceError(403, 'owner_required', 'Only a tournament owner can delete it');
+    }
+    if (current.publishedRound > 0 && options?.confirmSlug !== current.slug) {
+      throw new ServiceError(
+        409,
+        'confirmation_required',
+        'Type the tournament URL slug to confirm deleting a tournament with published rounds',
+        { publishedRound: current.publishedRound },
+      );
+    }
+    db.query('DELETE FROM tournaments WHERE id = ?').run(current.id);
+  });
+  tx.immediate();
 }
 
 export function listPlayers(db: Database, tournamentId: string): StoredPlayer[] {
@@ -1664,7 +1721,7 @@ export function updateDirectorRole(
     return listTournamentDirectors(db, tournament.id);
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 export function removeDirector(
@@ -1720,7 +1777,7 @@ export function removeDirector(
     };
   });
 
-  return tx();
+  return tx.immediate();
 }
 
 export function listRecentAudit(db: Database, tournamentId: string, limit = 30): AuditEntry[] {
@@ -1785,6 +1842,11 @@ export function getFullTdTournamentState(
     ? getTournamentRole(db, tournament.id, user.id) ?? 'td'
     : 'td';
 
+  const OWNER_ONLY_AUDIT_ACTIONS = new Set(['co_td_invite_created', 'co_td_invite_revoked']);
+  const auditLog = listRecentAudit(db, tournament.id, 25).filter(
+    (entry) => myRole === 'owner' || !OWNER_ONLY_AUDIT_ACTIONS.has(entry.action),
+  );
+
   return {
     tournament,
     myRole,
@@ -1795,6 +1857,6 @@ export function getFullTdTournamentState(
     directors: listTournamentDirectors(db, tournament.id),
     pendingInvites: myRole === 'owner' ? listPendingCoTdInvites(db, tournament.id) : [],
     egdStatus: getEgdStatus(db),
-    auditLog: listRecentAudit(db, tournament.id, 25),
+    auditLog,
   };
 }

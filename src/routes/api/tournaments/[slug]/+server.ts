@@ -44,11 +44,12 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) => {
   }
 };
 
-export const DELETE: RequestHandler = ({ params, locals }) => {
+export const DELETE: RequestHandler = ({ params, url, locals }) => {
   try {
     const db = getDb();
     const tournament = requireTournamentAccess(db, params.slug, locals.user);
-    deleteTournament(db, tournament, locals.user!);
+    const confirmSlug = url.searchParams.get('confirmSlug') ?? undefined;
+    deleteTournament(db, tournament, locals.user!, { confirmSlug });
     return json({ ok: true });
   } catch (err) {
     return handleApiError(err);

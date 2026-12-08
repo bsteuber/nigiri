@@ -5,7 +5,7 @@
   import type { Criterion, PresetId, TimeSystemType } from '../../engine/types.ts';
   import type { TournamentRole } from '../../server/auth.ts';
   import type { FullTdTournamentState } from '../../server/tournaments.ts';
-  import { apiJson } from '$lib/api.ts';
+  import { ApiError, apiJson } from '$lib/api.ts';
   import { criterionLabel, t, type Lang } from '$lib/i18n.ts';
 
   let {
@@ -27,6 +27,9 @@
   const ownerCount = $derived(tdState.directors.filter((d) => d.role === 'owner').length);
   const canLeave = $derived(!isOwner || ownerCount > 1);
   const hasPublishedRounds = $derived(tdState.tournament.publishedRound > 0);
+  const maxExistingRound = $derived(
+    tdState.rounds.reduce((m, r) => Math.max(m, r.roundNumber), 0),
+  );
   const roundsStarted = $derived(tdState.rounds.length > 0);
   const storedSystem = $derived(tdState.tournament.config.system);
   const isLegacySwiss = $derived(
@@ -89,6 +92,7 @@
 
   // Co-TD Invites & Directors
   let coTdEmail = $state('');
+  let createdInviteId = $state('');
   let createdInviteUrl = $state('');
   let creatingInvite = $state(false);
   let inviteError = $state('');
@@ -181,8 +185,12 @@
     'LOTTERY',
   ];
 
+  let lastSyncedSettingsKey = '';
   $effect(() => {
     const tr = tdState.tournament;
+    const syncKey = `${tr.id}|${tr.updatedAt}|${tr.preset}`;
+    if (syncKey === lastSyncedSettingsKey) return;
+    lastSyncedSettingsKey = syncKey;
     const c = tr.config;
     preset = tr.preset;
     name = c.name;
@@ -306,13 +314,14 @@
     creatingInvite = true;
     inviteError = '';
     try {
-      const res = await apiJson<{ inviteUrl: string }>(
+      const res = await apiJson<{ id: string; inviteUrl: string }>(
         `/api/tournaments/${encodeURIComponent(slug)}/invites`,
         {
           method: 'POST',
           body: JSON.stringify({ email: coTdEmail.trim() || undefined }),
         },
       );
+      createdInviteId = res.id;
       createdInviteUrl = res.inviteUrl;
       coTdEmail = '';
       await onRefresh();
@@ -331,6 +340,11 @@
         `/api/tournaments/${encodeURIComponent(slug)}/invites/${encodeURIComponent(inviteId)}`,
         { method: 'DELETE' },
       );
+      if (inviteId === createdInviteId) {
+        createdInviteId = '';
+        createdInviteUrl = '';
+        copiedInvite = false;
+      }
       await onRefresh();
     } catch (err) {
       inviteError = err instanceof Error ? err.message : String(err);
@@ -409,9 +423,16 @@
     }
     deletingTournament = true;
     try {
-      await apiJson(`/api/tournaments/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+      const query = hasPublishedRounds ? `?confirmSlug=${encodeURIComponent(slug)}` : '';
+      await apiJson(`/api/tournaments/${encodeURIComponent(slug)}${query}`, { method: 'DELETE' });
       await goto('/');
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'confirmation_required') {
+        await onRefresh();
+        showDeleteConfirm = true;
+        deleteSlugInput = '';
+        return;
+      }
       deleteError = err instanceof Error ? err.message : String(err);
     } finally {
       deletingTournament = false;
@@ -501,7 +522,13 @@
         </label>
         <label class="field">
           <span>{t('roundsCount', lang)}</span>
-          <input class="input mono" type="number" min="1" max="20" bind:value={totalRounds} />
+          <input
+            class="input mono"
+            type="number"
+            min={Math.max(1, maxExistingRound)}
+            max="20"
+            bind:value={totalRounds}
+          />
         </label>
       </div>
 

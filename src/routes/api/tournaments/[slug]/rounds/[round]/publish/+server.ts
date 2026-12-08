@@ -30,7 +30,8 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
       if (body.expectedDrawId !== undefined) expectedDrawId = String(body.expectedDrawId);
       if (body.expectedVersion !== undefined) expectedVersion = Number(body.expectedVersion);
     }
-    const round = publishRound(db, tournament, roundNumber, locals.user!, {
+    const freshTournament = requireTournamentAccess(db, params.slug, locals.user);
+    const round = publishRound(db, freshTournament, roundNumber, locals.user!, {
       expectedDrawId,
       expectedVersion,
     });

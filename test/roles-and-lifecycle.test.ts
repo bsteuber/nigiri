@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { parseCreateInviteArgs } from '../scripts/create-invite.ts';
 import { parsePasswordResetArgs } from '../scripts/create-password-reset.ts';
 import {
+  getTdStateLifecycleStatus,
   getTournamentLifecycleStatus,
   isPastCompletedRound,
   isRoundComplete,
@@ -31,11 +32,13 @@ import {
   createTournament,
   deleteTournament,
   getFullTdTournamentState,
+  getTournamentById,
   listTournamentsForUser,
   removeDirector,
   requireTournamentOwner,
   ServiceError,
   updateDirectorRole,
+  updateTournamentSettings,
 } from '../src/server/tournaments.ts';
 import { generateDraftRound, publishRound, updateGame } from '../src/server/rounds.ts';
 
@@ -129,7 +132,7 @@ describe('Derived tournament & round lifecycle', () => {
       ),
     ).toBe('finished');
 
-    // Invalid/empty endDate never falsely finishes an incomplete tournament
+    // Invalid/empty/non-string endDate never throws or falsely finishes an incomplete tournament
     expect(
       getTournamentLifecycleStatus(
         {
@@ -139,6 +142,35 @@ describe('Derived tournament & round lifecycle', () => {
           unknownPublishedGames: 1,
           endDate: '',
           updatedAt: '2025-01-01T00:00:00.000Z',
+        },
+        baseNow,
+      ),
+    ).toBe('in_progress');
+    expect(
+      getTournamentLifecycleStatus(
+        {
+          totalRounds: 5,
+          publishedRoundCount: 1,
+          publishedGameCount: 4,
+          unknownPublishedGames: 1,
+          endDate: 20250101,
+          updatedAt: '2025-01-01T00:00:00.000Z',
+        },
+        baseNow,
+      ),
+    ).toBe('in_progress');
+
+    // Open draft round prevents finished status even if publishedRoundCount >= totalRounds
+    expect(
+      getTournamentLifecycleStatus(
+        {
+          totalRounds: 1,
+          publishedRoundCount: 1,
+          draftRoundCount: 1,
+          publishedGameCount: 4,
+          unknownPublishedGames: 0,
+          endDate: '2026-06-21',
+          updatedAt: '2026-06-20T11:59:00.000Z',
         },
         baseNow,
       ),
@@ -177,31 +209,73 @@ describe('Derived tournament & round lifecycle', () => {
     expect(isPastCompletedRound(r1Incomplete, 2)).toBe(false);
   });
 
-  test('listTournamentsForUser computes lifecycleStatus from DB rounds and games', async () => {
+  test('listTournamentsForUser and TD desk lifecycle agree across setup, draft, in_progress, and finished, and guard totalRounds/dates', async () => {
     const db = openDatabase(':memory:');
     try {
       const { user } = await createUser(db, 'td@example.org', 'Alice');
       const t = createTournament(db, user, {
         name: 'Mini Cup',
         slug: 'mini-cup',
-        totalRounds: 1,
+        totalRounds: 2,
       });
       addPlayer(db, t, user, { lastName: 'One', firstName: 'A', rank: 0, status: 'final' });
       addPlayer(db, t, user, { lastName: 'Two', firstName: 'B', rank: 0, status: 'final' });
 
-      expect(listTournamentsForUser(db, user)[0]!.lifecycleStatus).toBe('setup');
+      const expectAgree = (expected: 'setup' | 'in_progress' | 'finished') => {
+        const dash = listTournamentsForUser(db, user)[0]!.lifecycleStatus;
+        const desk = getTdStateLifecycleStatus(
+          getFullTdTournamentState(db, getTournamentById(db, t.id)!, user),
+        );
+        expect(dash).toBe(expected);
+        expect(desk).toBe(expected);
+      };
+
+      expectAgree('setup');
 
       const r1 = generateDraftRound(db, t, user);
-      expect(listTournamentsForUser(db, user)[0]!.lifecycleStatus).toBe('setup');
+      expectAgree('setup');
 
       publishRound(db, t, 1, user, { expectedDrawId: r1.drawId, expectedVersion: r1.version });
-      expect(listTournamentsForUser(db, user)[0]!.lifecycleStatus).toBe('in_progress');
+      expectAgree('in_progress');
 
       updateGame(db, t, r1.games[0]!.id, user, {
         result: 'white',
         expectedVersion: r1.games[0]!.version,
       });
-      expect(listTournamentsForUser(db, user)[0]!.lifecycleStatus).toBe('finished');
+      expectAgree('in_progress');
+
+      // Generate R2 draft -> cannot reduce totalRounds below 2
+      const r2 = generateDraftRound(db, getTournamentById(db, t.id)!, user);
+      expect(() =>
+        updateTournamentSettings(db, getTournamentById(db, t.id)!, user, {
+          config: { totalRounds: 1 },
+        }),
+      ).toThrow(/Round 2/);
+      expect(() =>
+        updateTournamentSettings(db, getTournamentById(db, t.id)!, user, {
+          config: { endDate: 20260620 as unknown as string },
+        }),
+      ).toThrow(/date/i);
+      expectAgree('in_progress');
+
+      publishRound(db, getTournamentById(db, t.id)!, 2, user, {
+        expectedDrawId: r2.drawId,
+        expectedVersion: r2.version,
+      });
+      expectAgree('in_progress');
+
+      updateGame(db, getTournamentById(db, t.id)!, r2.games[0]!.id, user, {
+        result: 'black',
+        expectedVersion: r2.games[0]!.version,
+      });
+      expectAgree('finished');
+
+      // Deleting a tournament with published rounds requires confirmSlug
+      expect(() => deleteTournament(db, getTournamentById(db, t.id)!, user)).toThrow(
+        /confirm/i,
+      );
+      deleteTournament(db, getTournamentById(db, t.id)!, user, { confirmSlug: 'mini-cup' });
+      expect(listTournamentsForUser(db, user)).toEqual([]);
     } finally {
       db.close();
     }
@@ -248,6 +322,22 @@ describe('Per-tournament roles (owner vs td) and tenant isolation', () => {
       const coTdState = getFullTdTournamentState(db, t, coTd);
       expect(ownerState.myRole).toBe('owner');
       expect(coTdState.myRole).toBe('td');
+      expect(coTdState.pendingInvites).toEqual([]);
+      // Audit log never leaks owner-only invite details to non-owner TDs
+      db.query(
+        `INSERT INTO audit_log (tournament_id, user_id, action, details_json, created_at)
+         VALUES (?, ?, 'co_td_invite_created', ?, ?)`,
+      ).run(t.id, owner.id, JSON.stringify({ email: 'secret@example.org' }), new Date().toISOString());
+      expect(
+        getFullTdTournamentState(db, t, owner).auditLog.some(
+          (a) => a.action === 'co_td_invite_created',
+        ),
+      ).toBe(true);
+      expect(
+        getFullTdTournamentState(db, t, coTd).auditLog.some(
+          (a) => a.action === 'co_td_invite_created',
+        ),
+      ).toBe(false);
 
       // Non-owner cannot pass requireTournamentOwner, promote, remove others, or delete
       expect(() => requireTournamentOwner(db, t.slug, coTd)).toThrow(ServiceError);
@@ -316,10 +406,24 @@ describe('CLI password reset & schema v3 -> v4 migration', () => {
       expect(getPasswordResetByToken(db, rst1.token)).toBeNull();
       expect(getPasswordResetByToken(db, rst2.token)).toBeNull();
 
-      // Old password fails, new password succeeds
+      // Old password fails, new password succeeds, and overly long passwords are rejected
       expect(await loginWithPassword(db, user.email, 'old-password-1234')).toBeNull();
+      expect(await loginWithPassword(db, user.email, 'x'.repeat(300))).toBeNull();
       const loginOk = await loginWithPassword(db, user.email, 'new-strong-password-5678');
       expect(loginOk?.user.id).toBe(user.id);
+
+      // Concurrent login with old password racing a password reset never leaves an old-password session valid
+      const rstRace = createPasswordReset(db, { email: user.email, expiresInHours: 1 });
+      const [raceLogin, raceReset] = await Promise.all([
+        loginWithPassword(db, user.email, 'new-strong-password-5678'),
+        redeemPasswordReset(db, rstRace.token, 'post-race-password-9999'),
+      ]);
+      expect(raceReset.user.id).toBe(user.id);
+      if (raceLogin) {
+        // If login completed strictly before reset committed, reset must have deleted its session
+        expect(getSessionUser(db, raceLogin.sessionToken)).toBeNull();
+      }
+      expect(getSessionUser(db, raceReset.sessionToken)?.id).toBe(user.id);
     } finally {
       db.close();
     }

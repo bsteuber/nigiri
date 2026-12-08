@@ -18,10 +18,11 @@ export interface RoundLike {
 export interface TournamentLifecycleInput {
   totalRounds: number;
   publishedRoundCount: number;
+  draftRoundCount?: number;
   publishedGameCount: number;
   unknownPublishedGames: number;
-  endDate: string;
-  updatedAt: string;
+  endDate: unknown;
+  updatedAt: unknown;
 }
 
 export function isRoundComplete(round: Pick<RoundLike, 'status' | 'games'>): boolean {
@@ -33,8 +34,9 @@ export function isPastCompletedRound(round: RoundLike, maxRound: number): boolea
   return round.roundNumber < maxRound && isRoundComplete(round);
 }
 
-function parseEndOfDateUtcMs(dateStr: string): number | null {
-  const trimmed = (dateStr ?? '').trim();
+function parseEndOfDateUtcMs(dateStr: unknown): number | null {
+  if (typeof dateStr !== 'string') return null;
+  const trimmed = dateStr.trim();
   if (!ISO_DATE_RE.test(trimmed)) return null;
   const ms = Date.parse(`${trimmed}T23:59:59.999Z`);
   return Number.isFinite(ms) ? ms : null;
@@ -48,8 +50,11 @@ export function getTournamentLifecycleStatus(
     return 'setup';
   }
 
-  // Condition 1: all planned rounds are published and every non-bye game has a recorded result.
+  const draftRoundCount = input.draftRoundCount ?? 0;
+
+  // Condition 1: all planned rounds are published, no open draft round exists, and every non-bye game has a recorded result.
   if (
+    draftRoundCount === 0 &&
     input.totalRounds > 0 &&
     input.publishedRoundCount >= input.totalRounds &&
     input.publishedGameCount > 0 &&
@@ -60,7 +65,7 @@ export function getTournamentLifecycleStatus(
 
   // Condition 2: tournament ended > 7 days ago and hasn't been modified in > 7 days.
   const endMs = parseEndOfDateUtcMs(input.endDate);
-  const updatedMs = Date.parse(input.updatedAt);
+  const updatedMs = typeof input.updatedAt === 'string' ? Date.parse(input.updatedAt) : Number.NaN;
   const idleWindowMs = PAST_IDLE_DAYS * MS_PER_DAY;
   if (
     endMs !== null &&
@@ -88,11 +93,15 @@ export function getTdStateLifecycleStatus(
   nowMs: number = Date.now(),
 ): TournamentLifecycleStatus {
   let publishedRoundCount = 0;
+  let draftRoundCount = 0;
   let publishedGameCount = 0;
   let unknownPublishedGames = 0;
 
   for (const round of state.rounds) {
-    if (round.status !== 'published') continue;
+    if (round.status === 'draft') {
+      draftRoundCount += 1;
+      continue;
+    }
     publishedRoundCount += 1;
     publishedGameCount += round.games.length;
     for (const g of round.games) {
@@ -106,6 +115,7 @@ export function getTdStateLifecycleStatus(
     {
       totalRounds: state.tournament.config.totalRounds,
       publishedRoundCount,
+      draftRoundCount,
       publishedGameCount,
       unknownPublishedGames,
       endDate: state.tournament.config.endDate,

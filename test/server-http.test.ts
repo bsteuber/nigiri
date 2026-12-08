@@ -1225,6 +1225,14 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     expect(resetPageRes.headers.get('referrer-policy')).toBe('no-referrer');
     expect(resetPageRes.headers.get('cache-control')).toBe('no-store');
 
+    // Trailing-slash variant must NOT redirect with a cacheable 308 leaking the token query
+    const trailingResetRes = await fetch(`${baseUrl}/reset-password/?token=${resetToken}`, {
+      redirect: 'manual',
+    });
+    expect(trailingResetRes.status).toBe(200);
+    expect(trailingResetRes.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(trailingResetRes.headers.get('cache-control')).toBe('no-store');
+
     const redeemResetRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: baseUrl },
