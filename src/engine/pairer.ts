@@ -441,11 +441,11 @@ function computeRawPairCost(ctx: PairingContext, i: number, j: number): number {
 
     if (groupSize > 1) {
       if (seedMethod === 'split_and_slip') {
-        const x = 2 * Math.abs(cla1 - cla2) - groupSize;
-        score += Math.round(maxSeed - (maxSeed * x * x) / (groupSize * groupSize));
+        const ratio = (2 * Math.abs(cla1 - cla2) - groupSize) / groupSize;
+        score += Math.round(maxSeed - maxSeed * (ratio * ratio));
       } else if (seedMethod === 'split_and_fold') {
-        const x = cla1 + cla2 - (groupSize - 1);
-        score += Math.round(maxSeed - (maxSeed * x * x) / ((groupSize - 1) * (groupSize - 1)));
+        const ratio = (cla1 + cla2 - (groupSize - 1)) / (groupSize - 1);
+        score += Math.round(maxSeed - maxSeed * (ratio * ratio));
       } else {
         if (
           (2 * cla1 < groupSize && 2 * cla2 >= groupSize) ||
