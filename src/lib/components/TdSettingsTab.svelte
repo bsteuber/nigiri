@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import { computeAutoMmBar } from '../../engine/macmahon.ts';
   import { effectiveRank, formatRank, parseRank } from '../../engine/rank.ts';
   import type { Criterion, PresetId, TimeSystemType } from '../../engine/types.ts';
+  import type { TournamentRole } from '../../server/auth.ts';
   import type { FullTdTournamentState } from '../../server/tournaments.ts';
   import { apiJson } from '$lib/api.ts';
   import { criterionLabel, t, type Lang } from '$lib/i18n.ts';
@@ -9,14 +11,22 @@
   let {
     state: tdState,
     lang,
+    locked = false,
+    currentUserId = '',
     onRefresh,
   }: {
     state: FullTdTournamentState;
     lang: Lang;
+    locked?: boolean;
+    currentUserId?: string;
     onRefresh: () => Promise<void>;
   } = $props();
 
   const slug = $derived(tdState.tournament.slug);
+  const isOwner = $derived(tdState.myRole === 'owner');
+  const ownerCount = $derived(tdState.directors.filter((d) => d.role === 'owner').length);
+  const canLeave = $derived(!isOwner || ownerCount > 1);
+  const hasPublishedRounds = $derived(tdState.tournament.publishedRound > 0);
   const roundsStarted = $derived(tdState.rounds.length > 0);
   const storedSystem = $derived(tdState.tournament.config.system);
   const isLegacySwiss = $derived(
@@ -77,12 +87,20 @@
   let saving = $state(false);
   let feedback = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
 
-  // Co-TD Invites
+  // Co-TD Invites & Directors
   let coTdEmail = $state('');
   let createdInviteUrl = $state('');
   let creatingInvite = $state(false);
   let inviteError = $state('');
   let copiedInvite = $state(false);
+  let teamBusy = $state(false);
+  let teamError = $state('');
+
+  // Danger Zone: Delete tournament
+  let showDeleteConfirm = $state(false);
+  let deleteSlugInput = $state('');
+  let deletingTournament = $state(false);
+  let deleteError = $state('');
 
   const autoBarInfo = $derived.by(() => {
     let floorRank = tdState.tournament.config.macmahon.mmFloor;
@@ -199,6 +217,7 @@
   });
 
   async function applyPresetDefaults() {
+    if (locked) return;
     if (
       roundsStarted &&
       typeof window !== 'undefined' &&
@@ -224,6 +243,7 @@
 
   async function saveAll(e: Event) {
     e.preventDefault();
+    if (locked) return;
     saving = true;
     feedback = null;
     try {
@@ -282,6 +302,7 @@
 
   async function createCoTdLink(e: Event) {
     e.preventDefault();
+    if (locked || !isOwner) return;
     creatingInvite = true;
     inviteError = '';
     try {
@@ -294,10 +315,106 @@
       );
       createdInviteUrl = res.inviteUrl;
       coTdEmail = '';
+      await onRefresh();
     } catch (err) {
       inviteError = err instanceof Error ? err.message : String(err);
     } finally {
       creatingInvite = false;
+    }
+  }
+
+  async function revokeCoTdLink(inviteId: string) {
+    if (locked || !isOwner) return;
+    inviteError = '';
+    try {
+      await apiJson(
+        `/api/tournaments/${encodeURIComponent(slug)}/invites/${encodeURIComponent(inviteId)}`,
+        { method: 'DELETE' },
+      );
+      await onRefresh();
+    } catch (err) {
+      inviteError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function changeDirectorRole(userId: string, role: TournamentRole) {
+    if (locked || !isOwner) return;
+    teamBusy = true;
+    teamError = '';
+    try {
+      await apiJson(
+        `/api/tournaments/${encodeURIComponent(slug)}/directors/${encodeURIComponent(userId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ role }),
+        },
+      );
+      await onRefresh();
+    } catch (err) {
+      teamError = err instanceof Error ? err.message : String(err);
+    } finally {
+      teamBusy = false;
+    }
+  }
+
+  async function removeTournamentDirector(userId: string) {
+    if (locked || !isOwner) return;
+    if (typeof window !== 'undefined' && !window.confirm(t('confirmRemoveDirector', lang))) {
+      return;
+    }
+    teamBusy = true;
+    teamError = '';
+    try {
+      await apiJson(
+        `/api/tournaments/${encodeURIComponent(slug)}/directors/${encodeURIComponent(userId)}`,
+        { method: 'DELETE' },
+      );
+      await onRefresh();
+    } catch (err) {
+      teamError = err instanceof Error ? err.message : String(err);
+    } finally {
+      teamBusy = false;
+    }
+  }
+
+  async function leaveThisTournament() {
+    if (locked || !canLeave || !currentUserId) return;
+    if (typeof window !== 'undefined' && !window.confirm(t('confirmLeaveTournament', lang))) {
+      return;
+    }
+    teamBusy = true;
+    teamError = '';
+    try {
+      await apiJson(
+        `/api/tournaments/${encodeURIComponent(slug)}/directors/${encodeURIComponent(currentUserId)}`,
+        { method: 'DELETE' },
+      );
+      await goto('/');
+    } catch (err) {
+      teamError = err instanceof Error ? err.message : String(err);
+    } finally {
+      teamBusy = false;
+    }
+  }
+
+  async function handleDeleteTournament() {
+    if (locked || !isOwner) return;
+    deleteError = '';
+    if (!hasPublishedRounds) {
+      if (typeof window !== 'undefined' && !window.confirm(t('confirmDeleteTournament', lang))) {
+        return;
+      }
+    } else if (deleteSlugInput.trim() !== slug) {
+      return;
+    }
+    deletingTournament = true;
+    try {
+      await apiJson(`/api/tournaments/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+      await goto('/');
+    } catch (err) {
+      deleteError = err instanceof Error ? err.message : String(err);
+    } finally {
+      deletingTournament = false;
     }
   }
 
@@ -320,6 +437,8 @@
         {feedback.text}
       </div>
     {/if}
+
+    <fieldset class="settings-fieldset" disabled={locked || saving}>
 
     <div class="panel">
       <div class="preset-row">
@@ -574,54 +693,203 @@
     </div>
 
     <div>
-      <button type="submit" class="btn btn-primary" disabled={saving}>
+      <button type="submit" class="btn btn-primary" disabled={locked || saving}>
         {t('saveSettings', lang)}
       </button>
     </div>
+    </fieldset>
   </form>
 
   <!-- Tournament Directors & Co-TD Invites -->
   <div class="panel">
     <h3>{t('directorsList', lang)}</h3>
+    {#if teamError}
+      <div class="alert alert-error" style="margin-bottom: 10px">{teamError}</div>
+    {/if}
     <ul class="dir-list">
-      {#each tdState.directors as d}
-        <li>
-          <strong>{d.name}</strong> <span class="muted">({d.email})</span>
-          <span class="badge badge-muted">{d.role}</span>
+      {#each tdState.directors as d (d.userId)}
+        {@const isSelf = d.userId === currentUserId}
+        {@const isLastOwner = d.role === 'owner' && ownerCount <= 1}
+        <li class="dir-row">
+          <div class="dir-info">
+            <strong>{d.name}</strong> <span class="muted">({d.email})</span>
+            <span class="badge {d.role === 'owner' ? 'badge-blue' : 'badge-muted'}">
+              {d.role === 'owner' ? t('ownerRoleBadge', lang) : t('tdRoleBadge', lang)}
+            </span>
+            {#if isSelf}
+              <span class="badge badge-muted">{t('youBadge', lang)}</span>
+            {/if}
+          </div>
+          <div class="dir-actions">
+            {#if isOwner && !isSelf}
+              {#if d.role === 'td'}
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={locked || teamBusy}
+                  onclick={() => changeDirectorRole(d.userId, 'owner')}
+                >{t('promoteToOwner', lang)}</button>
+              {:else if !isLastOwner}
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={locked || teamBusy}
+                  onclick={() => changeDirectorRole(d.userId, 'td')}
+                >{t('demoteToTd', lang)}</button>
+              {/if}
+              {#if !isLastOwner}
+                <button
+                  type="button"
+                  class="btn btn-danger btn-sm"
+                  disabled={locked || teamBusy}
+                  onclick={() => removeTournamentDirector(d.userId)}
+                >{t('removeDirector', lang)}</button>
+              {/if}
+            {:else if isSelf && canLeave}
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={locked || teamBusy}
+                onclick={leaveThisTournament}
+              >{t('leaveTournament', lang)}</button>
+            {/if}
+          </div>
         </li>
       {/each}
     </ul>
 
-    <div class="invite-block">
-      <h4>{t('coTdInviteHeading', lang)}</h4>
-      {#if inviteError}
-        <div class="alert alert-error" style="margin-bottom: 8px">{inviteError}</div>
-      {/if}
-      <form onsubmit={createCoTdLink} class="invite-form">
-        <input
-          class="input"
-          type="email"
-          bind:value={coTdEmail}
-          placeholder="{t('email', lang)} (optional)"
-        />
-        <button type="submit" class="btn btn-sm" disabled={creatingInvite}>
-          {t('createCoTdInvite', lang)}
-        </button>
-      </form>
-
-      {#if createdInviteUrl}
-        <div class="copy-row">
-          <input class="input mono" readonly value={createdInviteUrl} />
-          <button type="button" class="btn btn-sm" onclick={copyInviteUrl}>
-            {copiedInvite ? t('copied', lang) : t('copy', lang)}
+    {#if isOwner}
+      <div class="invite-block">
+        <h4>{t('coTdInviteHeading', lang)}</h4>
+        {#if inviteError}
+          <div class="alert alert-error" style="margin-bottom: 8px">{inviteError}</div>
+        {/if}
+        <form onsubmit={createCoTdLink} class="invite-form">
+          <input
+            class="input"
+            type="email"
+            bind:value={coTdEmail}
+            disabled={locked || creatingInvite}
+            placeholder="{t('email', lang)} (optional)"
+          />
+          <button type="submit" class="btn btn-sm" disabled={locked || creatingInvite}>
+            {t('createCoTdInvite', lang)}
           </button>
+        </form>
+
+        {#if createdInviteUrl}
+          <div class="copy-row">
+            <input class="input mono" readonly value={createdInviteUrl} />
+            <button type="button" class="btn btn-sm" onclick={copyInviteUrl}>
+              {copiedInvite ? t('copied', lang) : t('copy', lang)}
+            </button>
+          </div>
+        {/if}
+
+        {#if tdState.pendingInvites.length > 0}
+          <div class="pending-block">
+            <h4>{t('pendingInvites', lang)} ({tdState.pendingInvites.length})</h4>
+            <ul class="pending-list">
+              {#each tdState.pendingInvites as inv (inv.id)}
+                <li class="pending-row">
+                  <div class="pending-meta">
+                    <span class="pending-email">{inv.email ?? t('anyEmail', lang)}</span>
+                    <span class="muted pending-exp">{t('expiresOn', lang)} {inv.expiresAt.slice(0, 10)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={locked}
+                    onclick={() => revokeCoTdLink(inv.id)}
+                  >{t('revokeInvite', lang)}</button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+      </div>
+    {:else}
+      <p class="muted team-hint">{t('ownerOnlyTeamHint', lang)}</p>
+    {/if}
+  </div>
+
+  <!-- Danger Zone (Owner only) -->
+  {#if isOwner}
+    <div class="panel danger-panel">
+      <h3>{t('dangerZone', lang)}</h3>
+      <p class="muted danger-hint">{t('deleteTournamentHint', lang)}</p>
+      {#if deleteError}
+        <div class="alert alert-error" style="margin-bottom: 10px">{deleteError}</div>
+      {/if}
+
+      {#if !hasPublishedRounds}
+        <button
+          type="button"
+          class="btn btn-danger btn-sm"
+          disabled={locked || deletingTournament}
+          onclick={handleDeleteTournament}
+        >
+          {t('deleteTournament', lang)}
+        </button>
+      {:else if !showDeleteConfirm}
+        <button
+          type="button"
+          class="btn btn-danger btn-sm"
+          disabled={locked || deletingTournament}
+          onclick={() => {
+            showDeleteConfirm = true;
+            deleteSlugInput = '';
+          }}
+        >
+          {t('deleteTournament', lang)}
+        </button>
+      {:else}
+        <div class="delete-confirm-box">
+          <p class="delete-warn">{t('deleteTournamentPublishedHint', lang)}</p>
+          <div class="delete-confirm-row">
+            <input
+              class="input mono"
+              bind:value={deleteSlugInput}
+              disabled={locked || deletingTournament}
+              placeholder={slug}
+              aria-label={t('typeSlugToDelete', lang)}
+            />
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              disabled={locked || deletingTournament || deleteSlugInput.trim() !== slug}
+              onclick={handleDeleteTournament}
+            >
+              {t('deleteTournamentConfirmBtn', lang)}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={deletingTournament}
+              onclick={() => {
+                showDeleteConfirm = false;
+                deleteSlugInput = '';
+              }}
+            >
+              {t('cancel', lang)}
+            </button>
+          </div>
         </div>
       {/if}
     </div>
-  </div>
+  {/if}
 </div>
 
 <style>
+  .settings-fieldset {
+    border: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
   .settings-root,
   .settings-stack {
     display: flex;
@@ -743,12 +1011,42 @@
     font-size: 14px;
   }
   .dir-list {
+    list-style: none;
     margin: 0;
-    padding-left: 18px;
+    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
     font-size: 14px;
+  }
+  .dir-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .dir-row:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+  .dir-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .dir-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .team-hint {
+    margin: 12px 0 0;
+    font-size: 13px;
   }
   .invite-block {
     margin-top: 14px;
@@ -768,6 +1066,64 @@
     display: flex;
     gap: 6px;
     margin-top: 8px;
+  }
+  .pending-block {
+    margin-top: 14px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  .pending-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pending-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .pending-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pending-email {
+    font-weight: 500;
+  }
+  .pending-exp {
+    font-size: 12px;
+  }
+  .danger-panel {
+    border-color: #fecaca;
+  }
+  .danger-hint {
+    margin: 0 0 12px;
+    font-size: 13px;
+  }
+  .delete-confirm-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .delete-warn {
+    margin: 0;
+    font-size: 13px;
+    color: var(--red);
+  }
+  .delete-confirm-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .delete-confirm-row .input {
+    max-width: 260px;
   }
   .muted {
     color: var(--ink-muted);

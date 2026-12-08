@@ -36,6 +36,7 @@ describe('SQLite WAL persistence & Argon2id invite auth', () => {
         'meta',
         'users',
         'sessions',
+        'password_resets',
         'invites',
         'tournaments',
         'tournament_directors',
@@ -89,7 +90,7 @@ describe('SQLite WAL persistence & Argon2id invite auth', () => {
         expect(rawInDb).toBeNull();
 
         const preview = getInviteByToken(db, token);
-        expect(preview?.kind).toBe('admin');
+        expect(preview?.kind).toBe('signup');
         expect(preview?.email).toBe('td@example.org');
 
         // Wrong email rejected
@@ -172,7 +173,7 @@ describe('SQLite WAL persistence & Argon2id invite auth', () => {
   test('co-TD invites grant scoped access to one tournament for new and existing TDs', async () => {
     const db = openDatabase(':memory:');
     try {
-      const ownerInv = createInvite(db, { kind: 'admin' });
+      const ownerInv = createInvite(db, { kind: 'signup' });
       const { user: owner } = await redeemInviteNewUser(db, ownerInv.token, {
         email: 'owner@example.org',
         name: 'Owner',
@@ -198,7 +199,7 @@ describe('SQLite WAL persistence & Argon2id invite auth', () => {
       expect(canAccessTournament(db, t2.id, co1.user)).toBe(false);
 
       // Co-TD invite redeemed by already-existing user
-      const otherInv = createInvite(db, { kind: 'admin' });
+      const otherInv = createInvite(db, { kind: 'signup' });
       const { user: existingTd } = await redeemInviteNewUser(db, otherInv.token, {
         email: 'existing@example.org',
         name: 'Existing TD',

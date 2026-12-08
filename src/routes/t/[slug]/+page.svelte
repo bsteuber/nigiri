@@ -5,6 +5,7 @@
   import { apiJson } from '$lib/api.ts';
   import { formatDateRange } from '$lib/format.ts';
   import { currentLang, t, type Lang } from '$lib/i18n.ts';
+  import { isTournamentFinished } from '$lib/lifecycle.ts';
   import { createOfflineQueue, type OfflineQueueState } from '$lib/offline.ts';
   import StandingsTable from '$lib/components/StandingsTable.svelte';
   import TdExportsTab from '$lib/components/TdExportsTab.svelte';
@@ -27,6 +28,9 @@
   let selectedRoundNum = $state(
     untrack(() => data.initialState.rounds.reduce((m, r) => Math.max(m, r.roundNumber), 0)),
   );
+  // Safety latch: starts locked only when opening an already-finished tournament; never locks mid-session.
+  let tournamentLocked = $state<boolean>(untrack(() => isTournamentFinished(data.initialState)));
+  let unlockedForSession = $state(false);
 
   $effect(() => {
     const incomingSlug = data.initialState.tournament.slug;
@@ -38,10 +42,13 @@
         (m, r) => Math.max(m, r.roundNumber),
         0,
       );
+      tournamentLocked = isTournamentFinished(data.initialState);
+      unlockedForSession = false;
     }
   });
 
   const currentState = $derived(tdState ?? data.initialState);
+  const isCurrentlyFinished = $derived(isTournamentFinished(currentState));
   const slug = $derived(currentState.tournament.slug);
   const formattedDates = $derived(
     formatDateRange(
@@ -214,6 +221,43 @@
       </div>
     </header>
 
+    <!-- Finished Tournament Safety Latch Banner -->
+    {#if tournamentLocked}
+      <div class="lock-banner" role="status">
+        <span class="lock-banner-text">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+          <span>{t('tournamentFinishedBanner', lang)}</span>
+        </span>
+        <button
+          type="button"
+          class="btn btn-sm"
+          onclick={() => {
+            tournamentLocked = false;
+            unlockedForSession = true;
+          }}
+        >
+          {t('unlockEditing', lang)}
+        </button>
+      </div>
+    {:else if unlockedForSession && isCurrentlyFinished}
+      <div class="lock-banner lock-banner-subtle" role="status">
+        <span>{t('editingUnlockedNotice', lang)}</span>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          onclick={() => {
+            tournamentLocked = true;
+            unlockedForSession = false;
+          }}
+        >
+          {t('lockEditing', lang)}
+        </button>
+      </div>
+    {/if}
+
     <!-- Conflict Resolution Banner -->
     {#if queueState.conflicts.length > 0}
       <div class="alert alert-error conflict-box">
@@ -295,6 +339,7 @@
           state={currentState}
           {lang}
           {offlineQueue}
+          locked={tournamentLocked}
           bind:selectedRoundNum
           onRefresh={refreshState}
           onOptimisticGameResult={handleOptimisticGameResult}
@@ -312,13 +357,20 @@
           state={currentState}
           {lang}
           {offlineQueue}
+          locked={tournamentLocked}
           onRefresh={refreshState}
           onOptimisticPlayerStatus={handleOptimisticPlayerStatus}
         />
       {:else if activeTab === 'exports'}
         <TdExportsTab state={currentState} {lang} origin={data.origin} />
       {:else if activeTab === 'settings'}
-        <TdSettingsTab state={currentState} {lang} onRefresh={refreshState} />
+        <TdSettingsTab
+          state={currentState}
+          {lang}
+          locked={tournamentLocked}
+          currentUserId={data.user?.id ?? ''}
+          onRefresh={refreshState}
+        />
       {/if}
     {/key}
   </div>
@@ -416,6 +468,31 @@
     color: var(--ink);
     background: var(--surface-subtle);
     text-decoration: none;
+  }
+  .lock-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid #fde68a;
+    background: var(--amber-soft);
+    color: var(--amber);
+    font-size: 13px;
+  }
+  .lock-banner-subtle {
+    border-color: var(--border);
+    background: var(--surface-subtle);
+    color: var(--ink-muted);
+    padding: 6px 12px;
+  }
+  .lock-banner-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
   }
   .conflict-box {
     margin-bottom: 14px;

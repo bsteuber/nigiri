@@ -33,7 +33,7 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
   test('enforces draft-vs-published visibility, manual draft edits, optimistic concurrency, and exports', async () => {
     const db = openDatabase(':memory:');
     try {
-      const inv = createInvite(db, { kind: 'admin' });
+      const inv = createInvite(db, { kind: 'signup' });
       const { user: td } = await redeemInviteNewUser(db, inv.token, {
         email: 'director@example.org',
         name: 'Director',
@@ -491,7 +491,7 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
       db.exec('ALTER TABLE games ADD COLUMN komi REAL NOT NULL DEFAULT 6.5');
       db.query("UPDATE meta SET value = '2' WHERE key = 'schema_version'").run();
 
-      const inv = createInvite(db, { kind: 'admin' });
+      const inv = createInvite(db, { kind: 'signup' });
       const { user: td } = await redeemInviteNewUser(db, inv.token, {
         email: 'migrate-td@nigiri.test',
         name: 'Migrate TD',
@@ -542,7 +542,7 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
         .all()
         .map((c) => c.name);
       expect(gameCols).not.toContain('komi');
-      expect(getMeta(db, 'schema_version')).toBe('3');
+      expect(getMeta(db, 'schema_version')).toBe('4');
 
       const loadedTournament = getTournamentById(db, tournament.id)!;
       expect(loadedTournament.config.handicap.evenKomi).toBe(0);
@@ -566,7 +566,7 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
   test('swapDraftPlayers allows manual rematches with a REMATCH warning, persists through repair, and clears when undone', async () => {
     const db = openDatabase(':memory:');
     try {
-      const inv = createInvite(db, { kind: 'admin' });
+      const inv = createInvite(db, { kind: 'signup' });
       const { user: td } = await redeemInviteNewUser(db, inv.token, {
         email: 'rematch-td@example.org',
         name: 'Rematch TD',

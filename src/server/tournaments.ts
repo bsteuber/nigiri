@@ -16,7 +16,18 @@ import type {
   StandingEntry,
   TournamentConfig,
 } from '../engine/types.ts';
-import { type AuthUser, canAccessTournament } from './auth.ts';
+import {
+  type AuthUser,
+  canAccessTournament,
+  getTournamentRole,
+  listPendingCoTdInvites,
+  type PendingInvite,
+  type TournamentRole,
+} from './auth.ts';
+import {
+  getTournamentLifecycleStatus,
+  type TournamentLifecycleStatus,
+} from '../lib/lifecycle.ts';
 import { logAudit, nowIso, randomId } from './db.ts';
 import { getEgdStatus, matchEgdPlayer, normalizeEgdToken } from './egd.ts';
 import { publicSseHub } from './sse.ts';
@@ -286,46 +297,79 @@ export function requireTournamentAccess(
   return tournament;
 }
 
-export function listTournamentsForUser(
+export function requireTournamentOwner(
   db: Database,
-  user: AuthUser,
-): Array<TournamentRow & { playerCount: number; confirmedCount: number; currentRound: number }> {
-  const rows = user.isAdmin
-    ? db
-        .query<
-          RawTournamentDb & { player_count: number; confirmed_count: number; max_round: number },
-          []
-        >(
-          `SELECT t.*,
-                  (SELECT COUNT(*) FROM players p WHERE p.tournament_id = t.id) AS player_count,
-                  (SELECT COUNT(*) FROM players p WHERE p.tournament_id = t.id AND p.status = 'final') AS confirmed_count,
-                  COALESCE((SELECT MAX(r.round_number) FROM rounds r WHERE r.tournament_id = t.id), 0) AS max_round
-           FROM tournaments t
-           ORDER BY t.updated_at DESC`,
-        )
-        .all()
-    : db
-        .query<
-          RawTournamentDb & { player_count: number; confirmed_count: number; max_round: number },
-          [string]
-        >(
-          `SELECT t.*,
-                  (SELECT COUNT(*) FROM players p WHERE p.tournament_id = t.id) AS player_count,
-                  (SELECT COUNT(*) FROM players p WHERE p.tournament_id = t.id AND p.status = 'final') AS confirmed_count,
-                  COALESCE((SELECT MAX(r.round_number) FROM rounds r WHERE r.tournament_id = t.id), 0) AS max_round
-           FROM tournaments t
-           JOIN tournament_directors td ON td.tournament_id = t.id
-           WHERE td.user_id = ?
-           ORDER BY t.updated_at DESC`,
-        )
-        .all(user.id);
+  slug: string,
+  user: AuthUser | null,
+): TournamentRow {
+  const tournament = requireTournamentAccess(db, slug, user);
+  const role = getTournamentRole(db, tournament.id, user!.id);
+  if (role !== 'owner') {
+    throw new ServiceError(403, 'owner_required', 'Only a tournament owner can perform this action');
+  }
+  return tournament;
+}
 
-  return rows.map((r) => ({
-    ...mapTournamentRow(r),
-    playerCount: r.player_count,
-    confirmedCount: r.confirmed_count,
-    currentRound: r.max_round,
-  }));
+export interface TournamentListEntry extends TournamentRow {
+  playerCount: number;
+  confirmedCount: number;
+  currentRound: number;
+  myRole: TournamentRole;
+  lifecycleStatus: TournamentLifecycleStatus;
+}
+
+export function listTournamentsForUser(db: Database, user: AuthUser): TournamentListEntry[] {
+  const rows = db
+    .query<
+      RawTournamentDb & {
+        player_count: number;
+        confirmed_count: number;
+        max_round: number;
+        published_round_count: number;
+        published_game_count: number;
+        unknown_published_games: number;
+        my_role: TournamentRole;
+      },
+      [string]
+    >(
+      `SELECT t.*,
+              td.role AS my_role,
+              (SELECT COUNT(*) FROM players p WHERE p.tournament_id = t.id) AS player_count,
+              (SELECT COUNT(*) FROM players p WHERE p.tournament_id = t.id AND p.status = 'final') AS confirmed_count,
+              COALESCE((SELECT MAX(r.round_number) FROM rounds r WHERE r.tournament_id = t.id), 0) AS max_round,
+              (SELECT COUNT(*) FROM rounds r WHERE r.tournament_id = t.id AND r.status = 'published') AS published_round_count,
+              (SELECT COUNT(*) FROM games g
+               JOIN rounds r ON r.tournament_id = g.tournament_id AND r.round_number = g.round_number
+               WHERE g.tournament_id = t.id AND r.status = 'published') AS published_game_count,
+              (SELECT COUNT(*) FROM games g
+               JOIN rounds r ON r.tournament_id = g.tournament_id AND r.round_number = g.round_number
+               WHERE g.tournament_id = t.id AND r.status = 'published'
+                 AND g.black_id IS NOT NULL AND g.result = 'unknown') AS unknown_published_games
+       FROM tournaments t
+       JOIN tournament_directors td ON td.tournament_id = t.id
+       WHERE td.user_id = ?
+       ORDER BY t.updated_at DESC`,
+    )
+    .all(user.id);
+
+  return rows.map((r) => {
+    const mapped = mapTournamentRow(r);
+    return {
+      ...mapped,
+      playerCount: r.player_count,
+      confirmedCount: r.confirmed_count,
+      currentRound: r.max_round,
+      myRole: r.my_role,
+      lifecycleStatus: getTournamentLifecycleStatus({
+        totalRounds: mapped.config.totalRounds,
+        publishedRoundCount: r.published_round_count,
+        publishedGameCount: r.published_game_count,
+        unknownPublishedGames: r.unknown_published_games,
+        endDate: mapped.config.endDate,
+        updatedAt: mapped.updatedAt,
+      }),
+    };
+  });
 }
 
 function sanitizePublicResultsUrl(raw: unknown): string | undefined {
@@ -605,13 +649,9 @@ export function updateTournamentSettings(
 }
 
 export function deleteTournament(db: Database, tournament: TournamentRow, user: AuthUser): void {
-  const roleRow = db
-    .query<{ role: string }, [string, string]>(
-      'SELECT role FROM tournament_directors WHERE tournament_id = ? AND user_id = ?',
-    )
-    .get(tournament.id, user.id);
-  if (!user.isAdmin && roleRow?.role !== 'owner') {
-    throw new ServiceError(403, 'forbidden', 'Only the tournament owner or an admin can delete it');
+  const role = getTournamentRole(db, tournament.id, user.id);
+  if (role !== 'owner') {
+    throw new ServiceError(403, 'owner_required', 'Only a tournament owner can delete it');
   }
   db.query('DELETE FROM tournaments WHERE id = ?').run(tournament.id);
 }
@@ -1550,19 +1590,137 @@ export function listRoundsWithGames(db: Database, tournamentId: string): StoredR
   }));
 }
 
+export interface TournamentDirectorEntry {
+  userId: string;
+  name: string;
+  email: string;
+  role: TournamentRole;
+}
+
 export function listTournamentDirectors(
   db: Database,
   tournamentId: string,
-): Array<{ userId: string; name: string; email: string; role: string }> {
+): TournamentDirectorEntry[] {
   return db
-    .query<{ userId: string; name: string; email: string; role: string }, [string]>(
+    .query<TournamentDirectorEntry, [string]>(
       `SELECT u.id AS userId, u.name, u.email, td.role
        FROM tournament_directors td
        JOIN users u ON u.id = td.user_id
        WHERE td.tournament_id = ?
-       ORDER BY td.role DESC, u.name ASC`,
+       ORDER BY CASE WHEN td.role = 'owner' THEN 0 ELSE 1 END ASC, u.name COLLATE NOCASE ASC`,
     )
     .all(tournamentId);
+}
+
+export function updateDirectorRole(
+  db: Database,
+  tournament: TournamentRow,
+  actor: AuthUser,
+  targetUserId: string,
+  nextRole: TournamentRole,
+): TournamentDirectorEntry[] {
+  if (nextRole !== 'owner' && nextRole !== 'td') {
+    throw new ServiceError(400, 'invalid_role', 'Role must be owner or td');
+  }
+
+  const tx = db.transaction(() => {
+    const actorRole = getTournamentRole(db, tournament.id, actor.id);
+    if (actorRole !== 'owner') {
+      throw new ServiceError(403, 'owner_required', 'Only a tournament owner can change director roles');
+    }
+
+    const targetRole = getTournamentRole(db, tournament.id, targetUserId);
+    if (!targetRole) {
+      throw new ServiceError(404, 'director_not_found', 'Director not found in this tournament');
+    }
+
+    if (targetRole === 'owner' && nextRole === 'td') {
+      const ownerCount =
+        db
+          .query<{ c: number }, [string]>(
+            `SELECT COUNT(*) AS c FROM tournament_directors WHERE tournament_id = ? AND role = 'owner'`,
+          )
+          .get(tournament.id)?.c ?? 0;
+      if (ownerCount <= 1) {
+        throw new ServiceError(
+          409,
+          'last_owner',
+          'A tournament must have at least one owner',
+        );
+      }
+    }
+
+    if (targetRole !== nextRole) {
+      db.query(
+        'UPDATE tournament_directors SET role = ? WHERE tournament_id = ? AND user_id = ?',
+      ).run(nextRole, tournament.id, targetUserId);
+      logAudit(db, tournament.id, actor.id, 'director_role_updated', {
+        targetUserId,
+        previousRole: targetRole,
+        role: nextRole,
+      });
+    }
+
+    return listTournamentDirectors(db, tournament.id);
+  });
+
+  return tx();
+}
+
+export function removeDirector(
+  db: Database,
+  tournament: TournamentRow,
+  actor: AuthUser,
+  targetUserId: string,
+): { leftSelf: boolean; directors: TournamentDirectorEntry[] } {
+  const tx = db.transaction(() => {
+    const actorRole = getTournamentRole(db, tournament.id, actor.id);
+    if (!actorRole) {
+      throw new ServiceError(403, 'forbidden', 'You do not have director access to this tournament');
+    }
+
+    const isSelf = actor.id === targetUserId;
+    if (!isSelf && actorRole !== 'owner') {
+      throw new ServiceError(403, 'owner_required', 'Only a tournament owner can remove directors');
+    }
+
+    const targetRole = getTournamentRole(db, tournament.id, targetUserId);
+    if (!targetRole) {
+      throw new ServiceError(404, 'director_not_found', 'Director not found in this tournament');
+    }
+
+    if (targetRole === 'owner') {
+      const ownerCount =
+        db
+          .query<{ c: number }, [string]>(
+            `SELECT COUNT(*) AS c FROM tournament_directors WHERE tournament_id = ? AND role = 'owner'`,
+          )
+          .get(tournament.id)?.c ?? 0;
+      if (ownerCount <= 1) {
+        throw new ServiceError(
+          409,
+          'last_owner',
+          'A tournament must have at least one owner',
+        );
+      }
+    }
+
+    db.query('DELETE FROM tournament_directors WHERE tournament_id = ? AND user_id = ?').run(
+      tournament.id,
+      targetUserId,
+    );
+    logAudit(db, tournament.id, actor.id, isSelf ? 'director_left' : 'director_removed', {
+      targetUserId,
+      previousRole: targetRole,
+    });
+
+    return {
+      leftSelf: isSelf,
+      directors: listTournamentDirectors(db, tournament.id),
+    };
+  });
+
+  return tx();
 }
 
 export function listRecentAudit(db: Database, tournamentId: string, limit = 30): AuditEntry[] {
@@ -1599,11 +1757,13 @@ export function listRecentAudit(db: Database, tournamentId: string, limit = 30):
 
 export interface FullTdTournamentState {
   tournament: TournamentRow;
+  myRole: TournamentRole;
   players: StoredPlayer[];
   rounds: StoredRound[];
   constraints: StoredConstraint[];
   standings: StandingEntry[];
-  directors: Array<{ userId: string; name: string; email: string; role: string }>;
+  directors: TournamentDirectorEntry[];
+  pendingInvites: PendingInvite[];
   egdStatus: ReturnType<typeof getEgdStatus>;
   auditLog: AuditEntry[];
 }
@@ -1611,6 +1771,7 @@ export interface FullTdTournamentState {
 export function getFullTdTournamentState(
   db: Database,
   tournament: TournamentRow,
+  user?: AuthUser,
 ): FullTdTournamentState {
   const players = listPlayers(db, tournament.id);
   const rounds = listRoundsWithGames(db, tournament.id);
@@ -1620,14 +1781,19 @@ export function getFullTdTournamentState(
   const finalPlayers = players.filter((p) => p.status === 'final');
   const effectiveConfig = resolveEffectiveConfig(finalPlayers, tournament.config, maxRound);
   const standings = computeStandings(finalPlayers, allGames, effectiveConfig, maxRound);
+  const myRole: TournamentRole = user
+    ? getTournamentRole(db, tournament.id, user.id) ?? 'td'
+    : 'td';
 
   return {
     tournament,
+    myRole,
     players,
     rounds,
     constraints,
     standings,
     directors: listTournamentDirectors(db, tournament.id),
+    pendingInvites: myRole === 'owner' ? listPendingCoTdInvites(db, tournament.id) : [],
     egdStatus: getEgdStatus(db),
     auditLog: listRecentAudit(db, tournament.id, 25),
   };

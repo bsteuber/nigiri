@@ -17,7 +17,7 @@ export const load: PageServerLoad = ({ params, locals, url }) => {
     const tournament = requireTournamentAccess(db, params.slug, locals.user);
     maybeTriggerEgdRefresh(db);
     return {
-      initialState: getFullTdTournamentState(db, tournament),
+      initialState: getFullTdTournamentState(db, tournament, locals.user),
       origin: url.origin,
     };
   } catch (err) {

@@ -28,9 +28,11 @@ function isApiRequest(routeId: string | null, pathname: string): boolean {
 function isInviteSensitiveRequest(routeId: string | null, pathname: string): boolean {
   if (
     routeId === '/invite' ||
+    routeId === '/reset-password' ||
     routeId === '/api/auth/invite' ||
-    routeId?.startsWith('/api/admin/invites') ||
-    routeId === '/api/tournaments/[slug]/invites'
+    routeId === '/api/auth/reset-password' ||
+    routeId?.startsWith('/api/invites') ||
+    routeId?.startsWith('/api/tournaments/[slug]/invites')
   ) {
     return true;
   }
@@ -38,9 +40,14 @@ function isInviteSensitiveRequest(routeId: string | null, pathname: string): boo
     if (
       candidate === '/invite' ||
       candidate.startsWith('/invite/') ||
+      candidate === '/reset-password' ||
+      candidate.startsWith('/reset-password/') ||
       candidate === '/api/auth/invite' ||
       candidate.startsWith('/api/auth/invite/') ||
-      candidate.startsWith('/api/admin/invites') ||
+      candidate === '/api/auth/reset-password' ||
+      candidate.startsWith('/api/auth/reset-password/') ||
+      candidate === '/api/invites' ||
+      candidate.startsWith('/api/invites/') ||
       CO_TD_INVITE_PATH_RE.test(candidate)
     ) {
       return true;

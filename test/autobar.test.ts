@@ -221,7 +221,7 @@ describe('Preset defaults, family avoidance & Auto Top Bar', () => {
   test('Auto Top Bar freezes on Round 1 generation, stays frozen on late check-ins, and unlocks on Round 1 undo', async () => {
     const db = openDatabase(':memory:');
     try {
-      const inv = createInvite(db, { kind: 'admin' });
+      const inv = createInvite(db, { kind: 'signup' });
       const { user } = await redeemInviteNewUser(db, inv.token, {
         email: 'td@autobar.local',
         name: 'TD',

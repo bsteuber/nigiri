@@ -1,4 +1,4 @@
-import { listPendingAdminInvites } from '../server/auth.ts';
+import { listPendingSignupInvitesForUser } from '../server/auth.ts';
 import { getDb } from '../server/db.ts';
 import { listTournamentsForUser } from '../server/tournaments.ts';
 import type { PageServerLoad } from './$types';
@@ -10,6 +10,6 @@ export const load: PageServerLoad = ({ locals }) => {
   const db = getDb();
   return {
     tournaments: listTournamentsForUser(db, locals.user),
-    pendingInvites: locals.user.isAdmin ? listPendingAdminInvites(db) : [],
+    pendingInvites: listPendingSignupInvitesForUser(db, locals.user.id),
   };
 };

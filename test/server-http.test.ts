@@ -26,9 +26,9 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'nigiri-http-'));
     dbPath = join(tmpDir, 'live.db');
 
-    // Seed an admin invite before booting server
+    // Seed an initial signup invite before booting server
     const seedDb = openDatabase(dbPath);
-    adminInviteToken = createInvite(seedDb, { kind: 'admin' }).token;
+    adminInviteToken = createInvite(seedDb, { kind: 'signup' }).token;
     seedDb.close();
 
     // Pick a free ephemeral port
@@ -943,11 +943,11 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     expect(healthJson.ok).toBe(true);
     expect(healthJson.store).toBe(true);
 
-    // 15. Admin web invite flow: unauthenticated -> 401, non-admin TD -> 403 on all methods; admin succeeds
-    expect((await fetch(`${baseUrl}/api/admin/invites`)).status).toBe(401);
+    // 15. Signup invite flow: unauthenticated -> 401; every logged-in TD can create/list/revoke their own invites
+    expect((await fetch(`${baseUrl}/api/invites`)).status).toBe(401);
     expect(
       (
-        await fetch(`${baseUrl}/api/admin/invites`, {
+        await fetch(`${baseUrl}/api/invites`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Origin: baseUrl },
           body: JSON.stringify({}),
@@ -956,64 +956,17 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     ).toBe(401);
     expect(
       (
-        await fetch(`${baseUrl}/api/admin/invites/inv_missing`, {
+        await fetch(`${baseUrl}/api/invites/inv_missing`, {
           method: 'DELETE',
           headers: { Origin: baseUrl },
         })
       ).status,
     ).toBe(401);
 
-    const nonAdminListRes = await fetch(`${baseUrl}/api/admin/invites`, {
-      headers: { Cookie: cookieHeader },
-    });
-    expect(nonAdminListRes.status).toBe(403);
-    expect(
-      (
-        await fetch(`${baseUrl}/api/admin/invites`, {
-          method: 'POST',
-          headers: authHeaders,
-          body: JSON.stringify({}),
-        })
-      ).status,
-    ).toBe(403);
-    expect(
-      (
-        await fetch(`${baseUrl}/api/admin/invites/inv_missing`, {
-          method: 'DELETE',
-          headers: { Origin: baseUrl, Cookie: cookieHeader },
-        })
-      ).status,
-    ).toBe(403);
-
-    const seedAdminDb = openDatabase(dbPath);
-    const bootstrapAdminToken = createInvite(seedAdminDb, {
-      kind: 'admin',
-      grantAdmin: true,
-    }).token;
-    seedAdminDb.close();
-
-    const adminRegRes = await fetch(`${baseUrl}/api/auth/invite`, {
+    // Original logged-in TD creates two signup invites
+    const createInvRes = await fetch(`${baseUrl}/api/invites`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
-      body: JSON.stringify({
-        token: bootstrapAdminToken,
-        mode: 'register',
-        email: 'superadmin@example.com',
-        name: 'Super Admin',
-        password: 'admin-password-1234',
-      }),
-    });
-    expect(adminRegRes.status).toBe(201);
-    const adminCookie = adminRegRes.headers.get('set-cookie')!.split(';')[0]!;
-    const adminHeaders = {
-      'Content-Type': 'application/json',
-      Origin: baseUrl,
-      Cookie: adminCookie,
-    };
-
-    const createInvRes = await fetch(`${baseUrl}/api/admin/invites`, {
-      method: 'POST',
-      headers: adminHeaders,
+      headers: authHeaders,
       body: JSON.stringify({ email: 'invited-td@example.com', expiresInDays: 14 }),
     });
     expect(createInvRes.status).toBe(201);
@@ -1050,32 +1003,73 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     });
     expect(encodedCrossOriginApi.status).toBe(403);
 
-    const createRevokeRes = await fetch(`${baseUrl}/api/admin/invites`, {
+    const createRevokeRes = await fetch(`${baseUrl}/api/invites`, {
       method: 'POST',
-      headers: adminHeaders,
+      headers: authHeaders,
       body: JSON.stringify({ expiresInDays: 7 }),
     });
     expect(createRevokeRes.status).toBe(201);
     const toRevoke = (await createRevokeRes.json()) as { id: string; inviteUrl: string };
 
-    const listInvRes = await fetch(`${baseUrl}/api/admin/invites`, {
-      headers: { Cookie: adminCookie },
+    const listInvRes = await fetch(`${baseUrl}/api/invites`, {
+      headers: { Cookie: cookieHeader },
     });
     expect(listInvRes.status).toBe(200);
     const listed = (await listInvRes.json()) as { invites: Array<{ id: string }> };
     expect(listed.invites.some((i) => i.id === createdInv.id)).toBe(true);
     expect(listed.invites.some((i) => i.id === toRevoke.id)).toBe(true);
 
-    // Dashboard HTML renders invite card for admin only
-    const adminHomeHtml = await (await fetch(`${baseUrl}/`, { headers: { Cookie: adminCookie } })).text();
-    expect(adminHomeHtml).toContain('invite-card');
-    const nonAdminHomeHtml = await (await fetch(`${baseUrl}/`, { headers: { Cookie: cookieHeader } })).text();
-    expect(nonAdminHomeHtml).not.toContain('invite-card');
+    // Redeem first invite to register a second independent TD
+    const invitedToken = new URL(createdInv.inviteUrl).searchParams.get('token')!;
+    const secondRegRes = await fetch(`${baseUrl}/api/auth/invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({
+        token: invitedToken,
+        mode: 'register',
+        email: 'invited-td@example.com',
+        name: 'Second TD',
+        password: 'second-password-1234',
+      }),
+    });
+    expect(secondRegRes.status).toBe(201);
+    const secondUser = ((await secondRegRes.json()) as { user: { id: string } }).user;
+    const secondCookie = secondRegRes.headers.get('set-cookie')!.split(';')[0]!;
+    const secondHeaders = {
+      'Content-Type': 'application/json',
+      Origin: baseUrl,
+      Cookie: secondCookie,
+    };
 
-    // Revoke second invite and verify token stops working
-    const delInvRes = await fetch(`${baseUrl}/api/admin/invites/${toRevoke.id}`, {
+    // Second TD has invite card on dashboard, sees no other user's invites or tournaments, and cannot revoke first TD's invite
+    const firstHomeHtml = await (await fetch(`${baseUrl}/`, { headers: { Cookie: cookieHeader } })).text();
+    expect(firstHomeHtml).toContain('invite-card');
+    const secondHomeHtml = await (await fetch(`${baseUrl}/`, { headers: { Cookie: secondCookie } })).text();
+    expect(secondHomeHtml).toContain('invite-card');
+    const secondInvList = (await (
+      await fetch(`${baseUrl}/api/invites`, { headers: { Cookie: secondCookie } })
+    ).json()) as { invites: Array<{ id: string }> };
+    expect(secondInvList.invites.length).toBe(0);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/invites/${toRevoke.id}`, {
+          method: 'DELETE',
+          headers: { Origin: baseUrl, Cookie: secondCookie },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tournaments/auto-bar-draft-cup`, {
+          headers: { Cookie: secondCookie },
+        })
+      ).status,
+    ).toBe(403);
+
+    // Revoke second invite by its creator and verify token stops working
+    const delInvRes = await fetch(`${baseUrl}/api/invites/${toRevoke.id}`, {
       method: 'DELETE',
-      headers: { Origin: baseUrl, Cookie: adminCookie },
+      headers: { Origin: baseUrl, Cookie: cookieHeader },
     });
     expect(delInvRes.status).toBe(200);
     const revokedToken = new URL(toRevoke.inviteUrl).searchParams.get('token')!;
@@ -1092,13 +1086,13 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     });
     expect(revokedRegRes.status).toBe(404);
 
-    // 15b. Co-TD invite route rejects malformed JSON / wrong content-type and marks response no-store
+    // 15b. Co-TD invite route: owner-only, rejects malformed JSON / wrong content-type, supports list & revoke
     const badCtCoTd = await fetch(`${baseUrl}/api/tournaments/auto-bar-draft-cup/invites`, {
       method: 'POST',
       headers: {
         'Content-Type': 'text/plain',
         Origin: baseUrl,
-        Cookie: adminCookie,
+        Cookie: cookieHeader,
       },
       body: '{"email":"locked@example.com"}',
     });
@@ -1109,7 +1103,7 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
       headers: {
         'Content-Type': 'application/json',
         Origin: baseUrl,
-        Cookie: adminCookie,
+        Cookie: cookieHeader,
       },
       body: '{"email":',
     });
@@ -1117,18 +1111,150 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
 
     const okCoTd = await fetch(`${baseUrl}/api/tournaments/auto-bar-draft-cup/invites`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Origin: baseUrl,
-        Cookie: adminCookie,
-      },
-      body: JSON.stringify({ email: 'cotd-lock@example.com' }),
+      headers: authHeaders,
+      body: JSON.stringify({ email: 'invited-td@example.com' }),
     });
     expect(okCoTd.status).toBe(201);
     expect(okCoTd.headers.get('cache-control')).toBe('no-store');
     expect(okCoTd.headers.get('referrer-policy')).toBe('no-referrer');
-    const okCoTdData = (await okCoTd.json()) as { inviteUrl: string; token: string };
+    const okCoTdData = (await okCoTd.json()) as { id: string; inviteUrl: string; token: string };
     expect(okCoTdData.inviteUrl).toContain(`/invite?token=${encodeURIComponent(okCoTdData.token)}`);
+
+    // Second TD joins tournament via co-TD invite -> gets role 'td', cannot create co-TD invites or delete tournament
+    const acceptCoTdRes = await fetch(`${baseUrl}/api/auth/invite`, {
+      method: 'POST',
+      headers: secondHeaders,
+      body: JSON.stringify({ token: okCoTdData.token, mode: 'existing' }),
+    });
+    expect(acceptCoTdRes.status).toBe(200);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tournaments/auto-bar-draft-cup/invites`, {
+          method: 'POST',
+          headers: secondHeaders,
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tournaments/auto-bar-draft-cup`, {
+          method: 'DELETE',
+          headers: { Origin: baseUrl, Cookie: secondCookie },
+        })
+      ).status,
+    ).toBe(403);
+
+    // Owner creates and revokes a pending co-TD invite
+    const revokeCoTdCreate = await fetch(`${baseUrl}/api/tournaments/auto-bar-draft-cup/invites`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ email: 'cancel-me@example.com' }),
+    });
+    expect(revokeCoTdCreate.status).toBe(201);
+    const revokeCoTdData = (await revokeCoTdCreate.json()) as { id: string };
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tournaments/auto-bar-draft-cup/invites/${revokeCoTdData.id}`, {
+          method: 'DELETE',
+          headers: { Origin: baseUrl, Cookie: cookieHeader },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Owner promotes Second TD -> owner, then demotes back to td, then Second TD leaves voluntarily
+    const promoteRes = await fetch(
+      `${baseUrl}/api/tournaments/auto-bar-draft-cup/directors/${secondUser.id}`,
+      {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ role: 'owner' }),
+      },
+    );
+    expect(promoteRes.status).toBe(200);
+    const demoteRes = await fetch(
+      `${baseUrl}/api/tournaments/auto-bar-draft-cup/directors/${secondUser.id}`,
+      {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ role: 'td' }),
+      },
+    );
+    expect(demoteRes.status).toBe(200);
+    const leaveRes = await fetch(
+      `${baseUrl}/api/tournaments/auto-bar-draft-cup/directors/${secondUser.id}`,
+      {
+        method: 'DELETE',
+        headers: { Origin: baseUrl, Cookie: secondCookie },
+      },
+    );
+    expect(leaveRes.status).toBe(200);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/tournaments/auto-bar-draft-cup`, {
+          headers: { Cookie: secondCookie },
+        })
+      ).status,
+    ).toBe(403);
+
+    // 15c. CLI password reset end-to-end: privacy headers, session invalidation, login with new password
+    const resetCli = Bun.spawnSync(
+      [
+        'bun',
+        'run',
+        'scripts/create-password-reset.ts',
+        '--email',
+        'invited-td@example.com',
+        '--base-url',
+        baseUrl,
+        '--db',
+        dbPath,
+      ],
+      { stdout: 'pipe', stderr: 'pipe' },
+    );
+    expect(resetCli.exitCode).toBe(0);
+    const resetMatch = resetCli.stdout
+      .toString()
+      .match(/\/reset-password\?token=([A-Za-z0-9_-]+)/);
+    expect(resetMatch).not.toBeNull();
+    const resetToken = resetMatch![1]!;
+
+    const resetPageRes = await fetch(`${baseUrl}/reset-password?token=${resetToken}`);
+    expect(resetPageRes.status).toBe(200);
+    expect(resetPageRes.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(resetPageRes.headers.get('cache-control')).toBe('no-store');
+
+    const redeemResetRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ token: resetToken, password: 'brand-new-password-999' }),
+    });
+    expect(redeemResetRes.status).toBe(200);
+    expect(redeemResetRes.headers.get('cache-control')).toBe('no-store');
+    expect(redeemResetRes.headers.get('referrer-policy')).toBe('no-referrer');
+    const freshSecondCookie = redeemResetRes.headers.get('set-cookie')!.split(';')[0]!;
+
+    // Old session cookie is invalidated; fresh cookie works
+    const oldMe = (await (
+      await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: secondCookie } })
+    ).json()) as { user: unknown };
+    expect(oldMe.user).toBeNull();
+    const freshMe = (await (
+      await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: freshSecondCookie } })
+    ).json()) as { user: { email: string } | null };
+    expect(freshMe.user?.email).toBe('invited-td@example.com');
+
+    // Reuse of reset token fails
+    expect(
+      (
+        await fetch(`${baseUrl}/api/auth/reset-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+          body: JSON.stringify({ token: resetToken, password: 'another-password-999' }),
+        })
+      ).status,
+    ).toBe(404);
 
     // 16. Graceful SIGTERM exits quickly even while an SSE stream is actively connected
     const activeSse = await fetch(`${baseUrl}/api/public/auto-bar-draft-cup/events`);
@@ -1158,7 +1284,7 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     const loopback = `http://127.0.0.1:${proxyPort}`;
 
     const seed = openDatabase(proxyDbPath);
-    const inv = createInvite(seed, { kind: 'admin', grantAdmin: true });
+    const inv = createInvite(seed, { kind: 'signup' });
     seed.close();
 
     const proc = Bun.spawn(['bun', BUILD_ENTRY], {

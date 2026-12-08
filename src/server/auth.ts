@@ -20,13 +20,14 @@ export interface AuthUser {
   id: string;
   email: string;
   name: string;
-  isAdmin: boolean;
 }
+
+export type InviteKind = 'signup' | 'co_td';
+export type TournamentRole = 'owner' | 'td';
 
 export interface InviteSummary {
   id: string;
-  kind: 'admin' | 'co_td';
-  grantAdmin: boolean;
+  kind: InviteKind;
   email: string | null;
   tournamentId: string | null;
   tournamentSlug: string | null;
@@ -34,13 +35,20 @@ export interface InviteSummary {
   expiresAt: string;
 }
 
-export interface PendingAdminInvite {
+export interface PendingInvite {
   id: string;
   email: string | null;
-  grantAdmin: boolean;
   createdAt: string;
   expiresAt: string;
   createdByName: string | null;
+}
+
+export interface PasswordResetSummary {
+  id: string;
+  userId: string;
+  email: string;
+  name: string;
+  expiresAt: string;
 }
 
 export function generateSecureToken(): string {
@@ -88,11 +96,8 @@ export function getSessionUser(db: Database, rawToken: string | undefined | null
   const tokenHash = hashToken(rawToken);
   const now = nowIso();
   const row = db
-    .query<
-      { id: string; email: string; name: string; is_admin: number; expires_at: string },
-      [string]
-    >(
-      `SELECT u.id, u.email, u.name, u.is_admin, s.expires_at
+    .query<{ id: string; email: string; name: string; expires_at: string }, [string]>(
+      `SELECT u.id, u.email, u.name, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`,
@@ -107,7 +112,6 @@ export function getSessionUser(db: Database, rawToken: string | undefined | null
     id: row.id,
     email: row.email,
     name: row.name,
-    isAdmin: row.is_admin === 1,
   };
 }
 
@@ -117,14 +121,23 @@ export function deleteSession(db: Database, rawToken: string | undefined | null)
   db.query('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
 }
 
+export class AuthError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
 export function createInvite(
   db: Database,
   options: {
-    kind: 'admin' | 'co_td';
+    kind: InviteKind;
     tournamentId?: string | null;
     email?: string | null;
     createdBy?: string | null;
-    grantAdmin?: boolean;
     expiresInDays?: number;
   },
 ): { id: string; token: string; expiresAt: string } {
@@ -133,7 +146,11 @@ export function createInvite(
   const tokenHash = hashToken(token);
   const rawDays = options.expiresInDays ?? 7;
   if (!Number.isInteger(rawDays) || rawDays < 1 || rawDays > 90) {
-    throw new AuthError(400, 'invalid_expiry', 'Invite expiration must be an integer between 1 and 90 days');
+    throw new AuthError(
+      400,
+      'invalid_expiry',
+      'Invite expiration must be an integer between 1 and 90 days',
+    );
   }
   const expiresAt = new Date(Date.now() + rawDays * 24 * 60 * 60 * 1000).toISOString();
   const rawEmail = options.email?.trim() ?? '';
@@ -145,13 +162,12 @@ export function createInvite(
     throw new Error('co_td invite requires tournamentId');
   }
   db.query(
-    `INSERT INTO invites (id, token_hash, kind, grant_admin, tournament_id, email, created_by, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO invites (id, token_hash, kind, tournament_id, email, created_by, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     tokenHash,
     options.kind,
-    options.grantAdmin ? 1 : 0,
     options.tournamentId ?? null,
     email,
     options.createdBy ?? null,
@@ -161,42 +177,81 @@ export function createInvite(
   return { id, token, expiresAt };
 }
 
-export function listPendingAdminInvites(db: Database): PendingAdminInvite[] {
+export function listPendingSignupInvitesForUser(db: Database, userId: string): PendingInvite[] {
   const now = nowIso();
   const rows = db
     .query<
       {
         id: string;
         email: string | null;
-        grant_admin: number;
         created_at: string;
         expires_at: string;
         created_by_name: string | null;
       },
-      [string]
+      [string, string]
     >(
-      `SELECT i.id, i.email, i.grant_admin, i.created_at, i.expires_at,
+      `SELECT i.id, i.email, i.created_at, i.expires_at,
               u.name AS created_by_name
        FROM invites i
        LEFT JOIN users u ON u.id = i.created_by
-       WHERE i.kind = 'admin' AND i.used_at IS NULL AND i.expires_at > ?
+       WHERE i.kind = 'signup' AND i.created_by = ? AND i.used_at IS NULL AND i.expires_at > ?
        ORDER BY i.created_at DESC`,
     )
-    .all(now);
+    .all(userId, now);
   return rows.map((r) => ({
     id: r.id,
     email: r.email,
-    grantAdmin: r.grant_admin === 1,
     createdAt: r.created_at,
     expiresAt: r.expires_at,
     createdByName: r.created_by_name,
   }));
 }
 
-export function revokeAdminInvite(db: Database, inviteId: string): boolean {
+export function revokeSignupInvite(db: Database, inviteId: string, userId: string): boolean {
   const res = db
-    .query(`DELETE FROM invites WHERE id = ? AND kind = 'admin' AND used_at IS NULL`)
-    .run(inviteId);
+    .query(
+      `DELETE FROM invites WHERE id = ? AND kind = 'signup' AND created_by = ? AND used_at IS NULL`,
+    )
+    .run(inviteId, userId);
+  return res.changes === 1;
+}
+
+export function listPendingCoTdInvites(db: Database, tournamentId: string): PendingInvite[] {
+  const now = nowIso();
+  const rows = db
+    .query<
+      {
+        id: string;
+        email: string | null;
+        created_at: string;
+        expires_at: string;
+        created_by_name: string | null;
+      },
+      [string, string]
+    >(
+      `SELECT i.id, i.email, i.created_at, i.expires_at,
+              u.name AS created_by_name
+       FROM invites i
+       LEFT JOIN users u ON u.id = i.created_by
+       WHERE i.kind = 'co_td' AND i.tournament_id = ? AND i.used_at IS NULL AND i.expires_at > ?
+       ORDER BY i.created_at DESC`,
+    )
+    .all(tournamentId, now);
+  return rows.map((r) => ({
+    id: r.id,
+    email: r.email,
+    createdAt: r.created_at,
+    expiresAt: r.expires_at,
+    createdByName: r.created_by_name,
+  }));
+}
+
+export function revokeCoTdInvite(db: Database, tournamentId: string, inviteId: string): boolean {
+  const res = db
+    .query(
+      `DELETE FROM invites WHERE id = ? AND tournament_id = ? AND kind = 'co_td' AND used_at IS NULL`,
+    )
+    .run(inviteId, tournamentId);
   return res.changes === 1;
 }
 
@@ -208,8 +263,7 @@ export function getInviteByToken(db: Database, rawToken: string): InviteSummary 
     .query<
       {
         id: string;
-        kind: 'admin' | 'co_td';
-        grant_admin: number;
+        kind: InviteKind;
         email: string | null;
         tournament_id: string | null;
         tournament_slug: string | null;
@@ -219,7 +273,7 @@ export function getInviteByToken(db: Database, rawToken: string): InviteSummary 
       },
       [string]
     >(
-      `SELECT i.id, i.kind, i.grant_admin, i.email, i.tournament_id,
+      `SELECT i.id, i.kind, i.email, i.tournament_id,
               t.slug AS tournament_slug, t.name AS tournament_name,
               i.expires_at, i.used_at
        FROM invites i
@@ -231,23 +285,12 @@ export function getInviteByToken(db: Database, rawToken: string): InviteSummary 
   return {
     id: row.id,
     kind: row.kind,
-    grantAdmin: row.grant_admin === 1,
     email: row.email,
     tournamentId: row.tournament_id,
     tournamentSlug: row.tournament_slug,
     tournamentName: row.tournament_name,
     expiresAt: row.expires_at,
   };
-}
-
-export class AuthError extends Error {
-  status: number;
-  code: string;
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
 }
 
 export async function redeemInviteNewUser(
@@ -290,8 +333,7 @@ export async function redeemInviteNewUser(
       .query<
         {
           id: string;
-          kind: 'admin' | 'co_td';
-          grant_admin: number;
+          kind: InviteKind;
           email: string | null;
           tournament_id: string | null;
           expires_at: string;
@@ -299,7 +341,7 @@ export async function redeemInviteNewUser(
         },
         [string]
       >(
-        `SELECT id, kind, grant_admin, email, tournament_id, expires_at, used_at
+        `SELECT id, kind, email, tournament_id, expires_at, used_at
          FROM invites WHERE token_hash = ?`,
       )
       .get(tokenHash);
@@ -308,7 +350,11 @@ export async function redeemInviteNewUser(
       throw new AuthError(404, 'invalid_invite', 'Invite link is invalid, expired, or already used');
     }
     if (invite.email && invite.email !== email) {
-      throw new AuthError(403, 'email_mismatch', 'This invite is restricted to a different email address');
+      throw new AuthError(
+        403,
+        'email_mismatch',
+        'This invite is restricted to a different email address',
+      );
     }
 
     const existingUser = db
@@ -319,9 +365,9 @@ export async function redeemInviteNewUser(
     }
 
     db.query(
-      `INSERT INTO users (id, email, name, password_hash, is_admin, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(userId, email, name, passwordHash, invite.grant_admin, now);
+      `INSERT INTO users (id, email, name, password_hash, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(userId, email, name, passwordHash, now);
 
     const updated = db
       .query(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL`)
@@ -344,7 +390,7 @@ export async function redeemInviteNewUser(
 
     const session = createSession(db, userId);
     return {
-      user: { id: userId, email, name, isAdmin: invite.grant_admin === 1 },
+      user: { id: userId, email, name },
       sessionToken: session.token,
       tournamentSlug,
     };
@@ -366,7 +412,7 @@ export function redeemCoTdInviteForExistingUser(
       .query<
         {
           id: string;
-          kind: 'admin' | 'co_td';
+          kind: InviteKind;
           email: string | null;
           tournament_id: string | null;
           expires_at: string;
@@ -386,7 +432,11 @@ export function redeemCoTdInviteForExistingUser(
       throw new AuthError(400, 'not_co_td_invite', 'This invite is for registering a new TD account');
     }
     if (invite.email && invite.email !== normalizeEmail(user.email)) {
-      throw new AuthError(403, 'email_mismatch', 'This invite is restricted to a different email address');
+      throw new AuthError(
+        403,
+        'email_mismatch',
+        'This invite is restricted to a different email address',
+      );
     }
 
     const updated = db
@@ -413,6 +463,163 @@ export function redeemCoTdInviteForExistingUser(
   return tx();
 }
 
+export function createPasswordReset(
+  db: Database,
+  options: { email: string; expiresInHours?: number },
+): { id: string; token: string; user: AuthUser; expiresAt: string } {
+  const email = normalizeEmail(options.email ?? '');
+  if (!validateEmail(email)) {
+    throw new AuthError(400, 'invalid_email', 'Please enter a valid email address');
+  }
+  const rawHours = options.expiresInHours ?? 24;
+  if (!Number.isInteger(rawHours) || rawHours < 1 || rawHours > 168) {
+    throw new AuthError(
+      400,
+      'invalid_expiry',
+      'Reset link expiration must be an integer between 1 and 168 hours',
+    );
+  }
+  const userRow = db
+    .query<{ id: string; email: string; name: string }, [string]>(
+      'SELECT id, email, name FROM users WHERE email = ?',
+    )
+    .get(email);
+  if (!userRow) {
+    throw new AuthError(404, 'user_not_found', `No account found with email "${email}"`);
+  }
+
+  const id = randomId('rst');
+  const token = generateSecureToken();
+  const tokenHash = hashToken(token);
+  const now = nowIso();
+  const expiresAt = new Date(Date.now() + rawHours * 60 * 60 * 1000).toISOString();
+
+  db.query(
+    `INSERT INTO password_resets (id, token_hash, user_id, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(id, tokenHash, userRow.id, expiresAt, now);
+
+  return {
+    id,
+    token,
+    user: { id: userRow.id, email: userRow.email, name: userRow.name },
+    expiresAt,
+  };
+}
+
+export function getPasswordResetByToken(
+  db: Database,
+  rawToken: string,
+): PasswordResetSummary | null {
+  if (!rawToken) return null;
+  const tokenHash = hashToken(rawToken);
+  const now = nowIso();
+  const row = db
+    .query<
+      {
+        id: string;
+        user_id: string;
+        email: string;
+        name: string;
+        expires_at: string;
+        used_at: string | null;
+      },
+      [string]
+    >(
+      `SELECT r.id, r.user_id, u.email, u.name, r.expires_at, r.used_at
+       FROM password_resets r
+       JOIN users u ON u.id = r.user_id
+       WHERE r.token_hash = ?`,
+    )
+    .get(tokenHash);
+  if (!row || row.used_at !== null || row.expires_at <= now) return null;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    email: row.email,
+    name: row.name,
+    expiresAt: row.expires_at,
+  };
+}
+
+export async function redeemPasswordReset(
+  db: Database,
+  rawToken: string,
+  newPassword: string,
+): Promise<{ user: AuthUser; sessionToken: string }> {
+  if (newPassword.length < MIN_PASSWORD_LENGTH) {
+    throw new AuthError(
+      400,
+      'weak_password',
+      `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+    );
+  }
+  const preview = getPasswordResetByToken(db, rawToken);
+  if (!preview) {
+    throw new AuthError(
+      404,
+      'invalid_reset',
+      'Password reset link is invalid, expired, or already used',
+    );
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+  const tokenHash = hashToken(rawToken);
+  const now = nowIso();
+
+  const tx = db.transaction(() => {
+    const row = db
+      .query<
+        {
+          id: string;
+          user_id: string;
+          email: string;
+          name: string;
+          expires_at: string;
+          used_at: string | null;
+        },
+        [string]
+      >(
+        `SELECT r.id, r.user_id, u.email, u.name, r.expires_at, r.used_at
+         FROM password_resets r
+         JOIN users u ON u.id = r.user_id
+         WHERE r.token_hash = ?`,
+      )
+      .get(tokenHash);
+
+    if (!row || row.used_at !== null || row.expires_at <= now) {
+      throw new AuthError(
+        404,
+        'invalid_reset',
+        'Password reset link is invalid, expired, or already used',
+      );
+    }
+
+    const updated = db
+      .query(`UPDATE password_resets SET used_at = ? WHERE id = ? AND used_at IS NULL`)
+      .run(now, row.id);
+    if (updated.changes !== 1) {
+      throw new AuthError(409, 'reset_used', 'Password reset link has already been used');
+    }
+
+    db.query('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, row.user_id);
+    // Invalidate all existing sessions and any other pending reset links for this user
+    db.query('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
+    db.query('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(
+      now,
+      row.user_id,
+    );
+
+    const session = createSession(db, row.user_id);
+    return {
+      user: { id: row.user_id, email: row.email, name: row.name },
+      sessionToken: session.token,
+    };
+  });
+
+  return tx();
+}
+
 export async function loginWithPassword(
   db: Database,
   emailRaw: string,
@@ -420,10 +627,9 @@ export async function loginWithPassword(
 ): Promise<{ user: AuthUser; sessionToken: string } | null> {
   const email = normalizeEmail(emailRaw);
   const row = db
-    .query<
-      { id: string; email: string; name: string; password_hash: string; is_admin: number },
-      [string]
-    >('SELECT id, email, name, password_hash, is_admin FROM users WHERE email = ?')
+    .query<{ id: string; email: string; name: string; password_hash: string }, [string]>(
+      'SELECT id, email, name, password_hash FROM users WHERE email = ?',
+    )
     .get(email);
 
   if (!row) {
@@ -440,20 +646,26 @@ export async function loginWithPassword(
       id: row.id,
       email: row.email,
       name: row.name,
-      isAdmin: row.is_admin === 1,
     },
     sessionToken: session.token,
   };
 }
 
-export function canAccessTournament(db: Database, tournamentId: string, user: AuthUser): boolean {
-  if (user.isAdmin) return true;
+export function getTournamentRole(
+  db: Database,
+  tournamentId: string,
+  userId: string,
+): TournamentRole | null {
   const row = db
-    .query<{ role: string }, [string, string]>(
+    .query<{ role: TournamentRole }, [string, string]>(
       'SELECT role FROM tournament_directors WHERE tournament_id = ? AND user_id = ?',
     )
-    .get(tournamentId, user.id);
-  return row !== null;
+    .get(tournamentId, userId);
+  return row ? row.role : null;
+}
+
+export function canAccessTournament(db: Database, tournamentId: string, user: AuthUser): boolean {
+  return getTournamentRole(db, tournamentId, user.id) !== null;
 }
 
 export function serializeSessionCookie(token: string, secure: boolean): string {

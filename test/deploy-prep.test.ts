@@ -8,9 +8,9 @@ import {
   AuthError,
   createInvite,
   getInviteByToken,
-  listPendingAdminInvites,
+  listPendingSignupInvitesForUser,
   redeemInviteNewUser,
-  revokeAdminInvite,
+  revokeSignupInvite,
 } from '../src/server/auth.ts';
 import { openDatabase } from '../src/server/db.ts';
 import {
@@ -133,7 +133,7 @@ describe('Multi-origin CSRF & proxy origin helpers', () => {
   });
 
   test('getInviteBaseOrigin uses trusted forwarded host and ignores spoofed host', () => {
-    const internalUrl = new URL('http://127.0.0.1:8798/api/admin/invites');
+    const internalUrl = new URL('http://127.0.0.1:8798/api/invites');
     const legit = new Request(internalUrl, {
       headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'turniere.example.de' },
     });
@@ -173,6 +173,10 @@ describe('Multi-origin CSRF & proxy origin helpers', () => {
     );
     const wrapped = new Error('request /invite?token=outer_tok_888 crashed', { cause: rootCause });
     const formatted = formatRedactedError(wrapped);
+    expect(redactInviteSecrets('/reset-password?token=reset_secret_123')).toBe(
+      '/reset-password?token=REDACTED',
+    );
+    expect(redactInviteSecrets('/reset-password/reset_path_456')).toBe('/reset-password/REDACTED');
     expect(formatted).toContain('/invite?token=REDACTED');
     expect(formatted).toContain('/api/auth/invite?token=REDACTED');
     expect(formatted).not.toContain('outer_tok_888');
@@ -180,47 +184,69 @@ describe('Multi-origin CSRF & proxy origin helpers', () => {
   });
 });
 
-describe('Admin invite management & validation', () => {
-  test('lists pending admin invites, validates inputs, and revokes unused invites', async () => {
+describe('Signup invite management & validation', () => {
+  test('lists creator-scoped pending signup invites, validates inputs, and revokes unused invites', async () => {
     const db = openDatabase(':memory:');
     try {
+      const seedA = createInvite(db, { kind: 'signup' });
+      const { user: userA } = await redeemInviteNewUser(db, seedA.token, {
+        email: 'usera@example.com',
+        name: 'User A',
+        password: 'super-secure-password-a',
+      });
+      const seedB = createInvite(db, { kind: 'signup' });
+      const { user: userB } = await redeemInviteNewUser(db, seedB.token, {
+        email: 'userb@example.com',
+        name: 'User B',
+        password: 'super-secure-password-b',
+      });
+
       const inv1 = createInvite(db, {
-        kind: 'admin',
+        kind: 'signup',
         email: 'tester@example.com',
-        grantAdmin: false,
+        createdBy: userA.id,
         expiresInDays: 14,
       });
       const inv2 = createInvite(db, {
-        kind: 'admin',
-        grantAdmin: true,
+        kind: 'signup',
+        createdBy: userA.id,
+        expiresInDays: 7,
+      });
+      const invB = createInvite(db, {
+        kind: 'signup',
+        createdBy: userB.id,
         expiresInDays: 7,
       });
 
       expect(() =>
-        createInvite(db, { kind: 'admin', email: 'not-an-email', expiresInDays: 7 }),
+        createInvite(db, { kind: 'signup', email: 'not-an-email', expiresInDays: 7 }),
       ).toThrow(AuthError);
-      expect(() => createInvite(db, { kind: 'admin', expiresInDays: 0 })).toThrow(AuthError);
-      expect(() => createInvite(db, { kind: 'admin', expiresInDays: 91 })).toThrow(AuthError);
+      expect(() => createInvite(db, { kind: 'signup', expiresInDays: 0 })).toThrow(AuthError);
+      expect(() => createInvite(db, { kind: 'signup', expiresInDays: 91 })).toThrow(AuthError);
 
-      const pending = listPendingAdminInvites(db);
-      expect(pending.length).toBe(2);
-      expect(pending.some((p) => p.id === inv1.id && p.email === 'tester@example.com' && !p.grantAdmin)).toBe(true);
-      expect(pending.some((p) => p.id === inv2.id && p.email === null && p.grantAdmin)).toBe(true);
+      const pendingA = listPendingSignupInvitesForUser(db, userA.id);
+      expect(pendingA.length).toBe(2);
+      expect(pendingA.some((p) => p.id === inv1.id && p.email === 'tester@example.com')).toBe(true);
+      expect(pendingA.some((p) => p.id === inv2.id && p.email === null)).toBe(true);
+      expect(pendingA.some((p) => p.id === invB.id)).toBe(false);
+
+      // User B cannot revoke User A's invite
+      expect(revokeSignupInvite(db, inv1.id, userB.id)).toBe(false);
 
       // Revoking inv1 invalidates its token and removes it from pending list
-      expect(revokeAdminInvite(db, inv1.id)).toBe(true);
-      expect(revokeAdminInvite(db, inv1.id)).toBe(false);
+      expect(revokeSignupInvite(db, inv1.id, userA.id)).toBe(true);
+      expect(revokeSignupInvite(db, inv1.id, userA.id)).toBe(false);
       expect(getInviteByToken(db, inv1.token)).toBeNull();
-      expect(listPendingAdminInvites(db).length).toBe(1);
+      expect(listPendingSignupInvitesForUser(db, userA.id).length).toBe(1);
 
       // Redeeming inv2 removes it from pending list and cannot be revoked afterwards
       await redeemInviteNewUser(db, inv2.token, {
-        email: 'admin@example.com',
-        name: 'Admin User',
+        email: 'newtd@example.com',
+        name: 'New TD',
         password: 'super-secure-password',
       });
-      expect(listPendingAdminInvites(db).length).toBe(0);
-      expect(revokeAdminInvite(db, inv2.id)).toBe(false);
+      expect(listPendingSignupInvitesForUser(db, userA.id).length).toBe(0);
+      expect(revokeSignupInvite(db, inv2.id, userA.id)).toBe(false);
     } finally {
       db.close();
     }
@@ -283,8 +309,8 @@ describe('Graceful SSE shutdown & SQLite online backup', () => {
       const outDir = join(dir, 'backups');
       const db = openDatabase(dbPath);
       db.query(
-        `INSERT INTO users (id, email, name, password_hash, is_admin, created_at)
-         VALUES ('usr_1', 'td@example.com', 'Backup TD', 'hash', 1, '2026-12-07T00:00:00Z')`,
+        `INSERT INTO users (id, email, name, password_hash, created_at)
+         VALUES ('usr_1', 'td@example.com', 'Backup TD', 'hash', '2026-12-07T00:00:00Z')`,
       ).run();
 
       // Seed an expired fake backup (40 days old) and a recent one

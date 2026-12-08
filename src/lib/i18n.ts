@@ -410,8 +410,8 @@ const DICT = {
     de: 'Offline-Speicherung fehlgeschlagen — Änderung wurde nicht gesichert.',
     en: 'Failed to save offline change — edit was not stored.',
   },
-  adminInvitesTitle: { de: 'Neue Turnierleiter einladen', en: 'Invite Tournament Directors' },
-  adminInvitesHint: {
+  invitesTitle: { de: 'Neue Turnierleiter einladen', en: 'Invite Tournament Directors' },
+  invitesHint: {
     de: 'Einmalige Einladungslinks für neue TD-Konten (können eigene Turniere anlegen).',
     en: 'Single-use invite links for new TD accounts (can create their own tournaments).',
   },
@@ -421,15 +421,83 @@ const DICT = {
   inviteDays7: { de: '7 Tage', en: '7 days' },
   inviteDays14: { de: '14 Tage', en: '14 days' },
   inviteDays30: { de: '30 Tage', en: '30 days' },
-  inviteGrantAdmin: { de: 'Admin-Rechte gewähren (kann weitere TDs einladen)', en: 'Grant admin privileges (can invite other TDs)' },
   createInviteLink: { de: 'Einladungslink erstellen', en: 'Create Invite Link' },
   copyLink: { de: 'Kopieren', en: 'Copy' },
   pendingInvites: { de: 'Offene Einladungen', en: 'Pending invites' },
   anyEmail: { de: 'Beliebige E-Mail', en: 'Any email' },
   expiresOn: { de: 'bis', en: 'until' },
   revokeInvite: { de: 'Widerrufen', en: 'Revoke' },
-  adminRoleBadge: { de: 'Admin', en: 'Admin' },
+  ownerRoleBadge: { de: 'Eigentümer', en: 'Owner' },
   tdRoleBadge: { de: 'TD', en: 'TD' },
+  youBadge: { de: 'du', en: 'you' },
+  promoteToOwner: { de: 'Zum Eigentümer machen', en: 'Make Owner' },
+  demoteToTd: { de: 'Zu TD ändern', en: 'Set as TD' },
+  removeDirector: { de: 'Entfernen', en: 'Remove' },
+  confirmRemoveDirector: {
+    de: 'Diesen Turnierleiter aus dem Turnier entfernen?',
+    en: 'Remove this director from the tournament?',
+  },
+  leaveTournament: { de: 'Turnier verlassen', en: 'Leave tournament' },
+  confirmLeaveTournament: {
+    de: 'Dieses Turnier wirklich verlassen? Du verlierst den Zugriff auf das TD-Pult.',
+    en: 'Leave this tournament? You will lose access to its TD desk.',
+  },
+  ownerOnlyTeamHint: {
+    de: 'Nur Eigentümer können Co-TDs einladen oder verwalten.',
+    en: 'Only tournament owners can invite or manage co-TDs.',
+  },
+  statusSetup: { de: 'Vorbereitung', en: 'Setup' },
+  statusInProgress: { de: 'Läuft', en: 'Live' },
+  statusFinished: { de: 'Beendet', en: 'Finished' },
+  finishedTournaments: { de: 'Beendete Turniere', en: 'Finished tournaments' },
+  noActiveTournaments: {
+    de: 'Keine laufenden oder geplanten Turniere.',
+    en: 'No active or upcoming tournaments.',
+  },
+  tournamentFinishedBanner: {
+    de: 'Dieses Turnier ist beendet — Bearbeiten ist gesperrt, um versehentliche Änderungen zu vermeiden.',
+    en: 'This tournament is finished — editing is locked to prevent accidental changes.',
+  },
+  unlockEditing: { de: 'Zum Bearbeiten entsperren', en: 'Unlock editing' },
+  editingUnlockedNotice: {
+    de: 'Bearbeitung für diese Sitzung entsperrt.',
+    en: 'Editing unlocked for this session.',
+  },
+  lockEditing: { de: 'Wieder sperren', en: 'Lock again' },
+  pastRoundLockedBanner: {
+    de: 'Runde abgeschlossen — Ergebnisse sind gesperrt, um versehentliche Änderungen zu vermeiden.',
+    en: 'Completed round — results are locked to prevent accidental changes.',
+  },
+  unlockRound: { de: 'Runde entsperren', en: 'Unlock round' },
+  dangerZone: { de: 'Gefahrenbereich', en: 'Danger Zone' },
+  deleteTournament: { de: 'Turnier löschen', en: 'Delete Tournament' },
+  deleteTournamentHint: {
+    de: 'Löscht dieses Turnier mitsamt Spielern und Runden unwiderruflich.',
+    en: 'Permanently deletes this tournament along with all players and rounds.',
+  },
+  deleteTournamentPublishedHint: {
+    de: 'Dieses Turnier hat bereits veröffentlichte Runden. Das Löschen macht öffentliche Links (/p/ und /embed/) ungültig. Gib zur Bestätigung den URL-Slug ein:',
+    en: 'This tournament has published rounds. Deleting it will break public links (/p/ and /embed/). Type the URL slug to confirm:',
+  },
+  confirmDeleteTournament: {
+    de: 'Dieses Turnier wirklich unwiderruflich löschen?',
+    en: 'Permanently delete this tournament? This cannot be undone.',
+  },
+  typeSlugToDelete: { de: 'Slug zur Bestätigung eingeben', en: 'Type slug to confirm' },
+  deleteTournamentConfirmBtn: { de: 'Endgültig löschen', en: 'Delete permanently' },
+  resetPasswordTitle: { de: 'Passwort zurücksetzen', en: 'Reset Password' },
+  resetPasswordInvalid: {
+    de: 'Dieser Link zum Zurücksetzen ist ungültig, abgelaufen oder wurde bereits verwendet.',
+    en: 'This password reset link is invalid, expired, or already used.',
+  },
+  resetPasswordAccount: { de: 'Konto', en: 'Account' },
+  newPassword: { de: 'Neues Passwort', en: 'New password' },
+  confirmPassword: { de: 'Passwort bestätigen', en: 'Confirm password' },
+  passwordsDoNotMatch: {
+    de: 'Die Passwörter stimmen nicht überein.',
+    en: 'Passwords do not match.',
+  },
+  resetPasswordSubmit: { de: 'Passwort speichern', en: 'Set New Password' },
 } as const;
 
 export type TranslationKey = keyof typeof DICT;

@@ -10,12 +10,14 @@
     state: tdState,
     lang,
     offlineQueue,
+    locked = false,
     onRefresh,
     onOptimisticPlayerStatus,
   }: {
     state: FullTdTournamentState;
     lang: Lang;
     offlineQueue: ReturnType<typeof createOfflineQueue>;
+    locked?: boolean;
     onRefresh: () => Promise<void>;
     onOptimisticPlayerStatus: (
       playerId: string,
@@ -52,8 +54,15 @@
 
   // Collapsible drawers: auto-open Add Player when roster is empty so a new tournament is immediately actionable
   let addDrawerOverride = $state<boolean | null>(null);
-  const showAddPlayer = $derived(addDrawerOverride ?? tdState.players.length === 0);
+  const showAddPlayer = $derived(!locked && (addDrawerOverride ?? tdState.players.length === 0));
   let showImport = $state(false);
+
+  $effect(() => {
+    if (locked) {
+      editingId = null;
+      showImport = false;
+    }
+  });
 
   // EGD refresh & search with stale-response guard + offline local cache
   let refreshingEgd = $state(false);
@@ -254,6 +263,7 @@
   }
 
   async function toggleCheckIn(player: StoredPlayer) {
+    if (locked) return;
     const nextStatus = player.status === 'final' ? 'preliminary' : 'final';
     onOptimisticPlayerStatus(player.id, nextStatus);
     try {
@@ -283,6 +293,7 @@
   }
 
   async function toggleRoundParticipation(player: StoredPlayer, roundNum: number) {
+    if (locked) return;
     const current =
       player.participatingRounds ??
       Array.from({ length: totalRounds }, (_, i) => i + 1);
@@ -308,6 +319,7 @@
   }
 
   function startEdit(p: StoredPlayer) {
+    if (locked) return;
     editingId = p.id;
     editLastName = p.lastName;
     editFirstName = p.firstName;
@@ -354,6 +366,7 @@
   }
 
   async function removePlayer(player: StoredPlayer) {
+    if (locked) return;
     const name = `${player.lastName} ${player.firstName}`.trim();
     if (
       typeof window !== 'undefined' &&
@@ -458,7 +471,7 @@
 
   async function handleAddConstraint(e: Event) {
     e.preventDefault();
-    if (!conPlayerA || !conPlayerB) return;
+    if (locked || !conPlayerA || !conPlayerB) return;
     feedback = null;
     try {
       await apiJson(`/api/tournaments/${encodeURIComponent(slug)}/constraints`, {
@@ -474,6 +487,7 @@
   }
 
   async function removeConstraint(id: string) {
+    if (locked) return;
     try {
       await apiJson(
         `/api/tournaments/${encodeURIComponent(slug)}/constraints/${encodeURIComponent(id)}`,
@@ -532,19 +546,21 @@
         <option value="preliminary">{t('preliminary', lang)}</option>
       </select>
 
-      <button
-        type="button"
-        class="btn btn-sm"
-        class:btn-primary={showAddPlayer}
-        onclick={() => (addDrawerOverride = !showAddPlayer)}
-      >+ {t('addPlayer', lang)}</button>
+      {#if !locked}
+        <button
+          type="button"
+          class="btn btn-sm"
+          class:btn-primary={showAddPlayer}
+          onclick={() => (addDrawerOverride = !showAddPlayer)}
+        >+ {t('addPlayer', lang)}</button>
 
-      <button
-        type="button"
-        class="btn btn-sm"
-        class:btn-primary={showImport}
-        onclick={() => (showImport = !showImport)}
-      >{t('importData', lang)}</button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          class:btn-primary={showImport}
+          onclick={() => (showImport = !showImport)}
+        >{t('importData', lang)}</button>
+      {/if}
     </div>
   </div>
 
@@ -774,6 +790,7 @@
                     type="button"
                     class="checkin-btn"
                     class:checked={player.status === 'final'}
+                    disabled={locked}
                     onclick={() => toggleCheckIn(player)}
                   >
                     {player.status === 'final' ? `✓ ${t('confirmed', lang)}` : t('preliminary', lang)}
@@ -803,6 +820,7 @@
                         type="button"
                         class="r-pill"
                         class:active={playing}
+                        disabled={locked}
                         onclick={() => toggleRoundParticipation(player, r)}
                         title="R{r}"
                       >{r}</button>
@@ -810,16 +828,18 @@
                   </div>
                 </td>
                 <td class="row-actions">
-                  <button type="button" class="btn btn-ghost btn-sm" onclick={() => startEdit(player)}>
-                    {t('edit', lang)}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-sm delete-x"
-                    aria-label={t('delete', lang)}
-                    title={t('delete', lang)}
-                    onclick={() => removePlayer(player)}
-                  >×</button>
+                  {#if !locked}
+                    <button type="button" class="btn btn-ghost btn-sm" onclick={() => startEdit(player)}>
+                      {t('edit', lang)}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm delete-x"
+                      aria-label={t('delete', lang)}
+                      title={t('delete', lang)}
+                      onclick={() => removePlayer(player)}
+                    >×</button>
+                  {/if}
                 </td>
               </tr>
             {/if}
@@ -837,25 +857,27 @@
     </summary>
 
     <div class="constraints-body">
-      <form onsubmit={handleAddConstraint} class="constraint-form">
-        <select class="select" bind:value={conPlayerA} required>
-          <option value="">— {t('player', lang)} A —</option>
-          {#each tdState.players as p}
-            <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
-          {/each}
-        </select>
-        <select class="select" bind:value={conPlayerB} required>
-          <option value="">— {t('player', lang)} B —</option>
-          {#each tdState.players as p}
-            <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
-          {/each}
-        </select>
-        <select class="select" bind:value={conKind}>
-          <option value="forbidden">{t('forbidden', lang)}</option>
-          <option value="unwanted">{t('unwanted', lang)}</option>
-        </select>
-        <button type="submit" class="btn btn-sm">{t('add', lang)}</button>
-      </form>
+      {#if !locked}
+        <form onsubmit={handleAddConstraint} class="constraint-form">
+          <select class="select" bind:value={conPlayerA} required>
+            <option value="">— {t('player', lang)} A —</option>
+            {#each tdState.players as p}
+              <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
+            {/each}
+          </select>
+          <select class="select" bind:value={conPlayerB} required>
+            <option value="">— {t('player', lang)} B —</option>
+            {#each tdState.players as p}
+              <option value={p.id}>{p.lastName} {p.firstName} ({formatRank(p.rank)})</option>
+            {/each}
+          </select>
+          <select class="select" bind:value={conKind}>
+            <option value="forbidden">{t('forbidden', lang)}</option>
+            <option value="unwanted">{t('unwanted', lang)}</option>
+          </select>
+          <button type="submit" class="btn btn-sm">{t('add', lang)}</button>
+        </form>
+      {/if}
 
       {#if tdState.constraints.length > 0}
         <div class="constraint-list">
@@ -865,7 +887,9 @@
                 {c.kind === 'forbidden' ? t('forbidden', lang) : t('unwanted', lang)}
               </span>
               <span>{playerLabel(c.playerA)} ↔ {playerLabel(c.playerB)}</span>
-              <button type="button" class="btn btn-ghost btn-sm" onclick={() => removeConstraint(c.id)}>×</button>
+              {#if !locked}
+                <button type="button" class="btn btn-ghost btn-sm" onclick={() => removeConstraint(c.id)}>×</button>
+              {/if}
             </div>
           {/each}
         </div>

@@ -7,7 +7,7 @@ Open-source Go tournament pairing, venue check-in, and live public publishing we
 - **Runtime:** Bun + TypeScript + SvelteKit + `bun:sqlite` (WAL mode, online backups via `VACUUM INTO`).
 - **Hosting:** Self-hosted standalone Node/Bun server (`build/index.js`) behind any TLS-terminating reverse proxy (e.g. Caddy or Nginx).
 - **UI Languages:** German (`DE`) and English (`EN`).
-- **Auth:** Invite-only TD accounts via admin-generated single-use invite links + email/password (`Bun.password` Argon2id) + 256-bit random session cookies (SHA-256 hashed in SQLite) + per-tournament co-TD invites. Zero SMTP/OAuth dependencies.
+- **Auth:** Invite-only TD accounts via single-use invite links (bootstrapped via CLI; any logged-in TD can invite new TDs) + email/password (`Bun.password` Argon2id) + CLI-generated single-use password reset links (`/reset-password`) + 256-bit random session cookies (SHA-256 hashed in SQLite) + owner-managed per-tournament co-TD invites. Zero SMTP/OAuth dependencies and no global admin override across tournaments.
 
 ## Multi-Tournament Data Model
 
@@ -17,9 +17,9 @@ Multiple tournaments live side-by-side by URL slug:
 - `/embed/<slug>` — Lightweight club website `<iframe>` widget (auto-updating via SSE, cross-origin auto-resize)
 
 Core entities:
-- `users`, `sessions`, `invites`
+- `users`, `sessions`, `password_resets`, `invites`
 - `tournaments` (slug, metadata, time system, preset/pairing/placement/handicap JSON config, `published_round`)
-- `tournament_directors` (tournament ↔ user co-TD access)
+- `tournament_directors` (tournament ↔ user `owner` | `td` access; owners manage team invites, roles, and deletion; all non-sole-owner directors can leave)
 - `players` (`preliminary` | `final`, EGD PIN, rank, GoR, club, country, `mm_adjust`, `supergroup`, `participating_rounds` bitmask/array, `previous_order`)
 - `rounds` (`draft` | `published`, `published_at`)
 - `games` (round, table, white, black, handicap, result, `drawn_up_down`, `locked`, version/updated_at for optimistic concurrency)

@@ -16,7 +16,8 @@
     "test": "bun test",
     "typecheck": "bunx svelte-kit sync && bunx svelte-check --tsconfig ./tsconfig.json && bunx tsc --noEmit",
     "bench": "bun run bench/egc-scale.ts",
-    "create-invite": "bun run scripts/create-invite.ts"
+    "create-invite": "bun run scripts/create-invite.ts",
+    "create-password-reset": "bun run scripts/create-password-reset.ts"
   },
   "devDependencies": {
     "@sveltejs/adapter-node": "^5.5.8",

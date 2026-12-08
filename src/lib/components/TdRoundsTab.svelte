@@ -7,6 +7,7 @@
   import type { FullTdTournamentState, StoredGame, StoredPlayer } from '../../server/tournaments.ts';
   import { apiJson } from '$lib/api.ts';
   import { t, type Lang } from '$lib/i18n.ts';
+  import { isPastCompletedRound } from '$lib/lifecycle.ts';
   import type { createOfflineQueue } from '$lib/offline.ts';
   import {
     findRematchWarningsByGame,
@@ -21,6 +22,7 @@
     state: tdState,
     lang,
     offlineQueue,
+    locked = false,
     selectedRoundNum = $bindable(0),
     onRefresh,
     onOptimisticGameResult,
@@ -28,6 +30,7 @@
     state: FullTdTournamentState;
     lang: Lang;
     offlineQueue: ReturnType<typeof createOfflineQueue>;
+    locked?: boolean;
     selectedRoundNum?: number;
     onRefresh: () => Promise<void>;
     onOptimisticGameResult: (gameId: string, result: GameResult, version?: number) => void;
@@ -60,6 +63,24 @@
   const priorRounds = $derived(
     activeRound ? tdState.rounds.filter((r) => r.roundNumber < activeRound.roundNumber) : [],
   );
+
+  // Per-round safety latch for earlier completed rounds (re-locks whenever switching away)
+  let unlockedRoundNum = $state<number | null>(null);
+  let lastSeenRoundNum = $state<number>(0);
+  $effect(() => {
+    if (selectedRoundNum !== lastSeenRoundNum) {
+      lastSeenRoundNum = selectedRoundNum;
+      unlockedRoundNum = null;
+    }
+  });
+
+  const isPastRoundLocked = $derived(
+    !locked &&
+      activeRound !== null &&
+      isPastCompletedRound(activeRound, maxRound) &&
+      unlockedRoundNum !== activeRound.roundNumber,
+  );
+  const isRoundReadOnly = $derived(locked || isPastRoundLocked);
 
   const playerMap = $derived.by(() => {
     const map = new Map<string, StoredPlayer>();
@@ -435,14 +456,18 @@
     }
   }
 
-  // Exit swap mode if round leaves draft
+  // Exit swap mode & close menus if round leaves draft or becomes read-only
   $effect(() => {
-    if (!isDraft && swapMode) {
+    if ((!isDraft || isRoundReadOnly) && swapMode) {
       exitSwapMode();
+    }
+    if (isRoundReadOnly) {
+      closeAllMenus(false);
     }
   });
 
   async function generateNextRound() {
+    if (locked) return;
     busy = true;
     feedback = null;
     closeAllMenus();
@@ -462,7 +487,7 @@
   }
 
   async function publishActiveRound() {
-    if (!activeRound) return;
+    if (locked || !activeRound) return;
     busy = true;
     feedback = null;
     closeAllMenus();
@@ -492,7 +517,7 @@
   }
 
   async function repairUnlocked() {
-    if (!activeRound) return;
+    if (locked || !activeRound) return;
     busy = true;
     feedback = null;
     closeAllMenus();
@@ -518,7 +543,7 @@
   }
 
   async function assignManualBye() {
-    if (!activeRound || !manualByeSelection) return;
+    if (locked || !activeRound || !manualByeSelection) return;
     busy = true;
     feedback = null;
     closeAllMenus();
@@ -546,7 +571,7 @@
   }
 
   async function undoActiveRound() {
-    if (!activeRound) return;
+    if (isRoundReadOnly || !activeRound) return;
     closeAllMenus();
     if (typeof window !== 'undefined' && !window.confirm(t('confirmUndoRound', lang))) return;
     busy = true;
@@ -569,7 +594,7 @@
   }
 
   async function handleSwapSeatClick(game: StoredGame, seat: 'white' | 'black') {
-    if (!activeRound || activeRound.status !== 'draft' || !swapMode) return;
+    if (locked || !activeRound || activeRound.status !== 'draft' || !swapMode) return;
     const pid = seat === 'white' ? game.whiteId : game.blackId;
     if (!pid) return;
 
@@ -610,6 +635,7 @@
   }
 
   async function patchDraftGame(game: StoredGame, patch: Record<string, unknown>) {
+    if (locked) return;
     feedback = null;
     try {
       await apiJson(
@@ -626,19 +652,20 @@
   }
 
   function handleWinnerClick(game: StoredGame, side: 'white' | 'black') {
-    if (game.blackId === null || isDraft) return;
+    if (isRoundReadOnly || game.blackId === null || isDraft) return;
     const isAlreadyWinner = side === 'white' ? isWhiteWinner(game) : isBlackWinner(game);
     const nextResult: GameResult = isAlreadyWinner ? 'unknown' : side;
     void setResult(game, nextResult);
   }
 
   function toggleQuickResult(game: StoredGame, target: 'white' | 'black' | 'jigo') {
-    if (game.blackId === null || isDraft) return;
+    if (isRoundReadOnly || game.blackId === null || isDraft) return;
     const nextResult: GameResult = game.result === target ? 'unknown' : target;
     void setResult(game, nextResult);
   }
 
   async function setResult(game: StoredGame, result: GameResult, restoreMenuFocus = false) {
+    if (isRoundReadOnly) return;
     closeAllMenus(restoreMenuFocus);
     onOptimisticGameResult(game.id, result);
 
@@ -742,7 +769,7 @@
     <div class="pre-round-box">
       <div class="pre-round-top">
         <div class="muted">{t('noRoundsYet', lang)}</div>
-        {#if !hasDraft && maxRound < tdState.tournament.config.totalRounds}
+        {#if !locked && !hasDraft && maxRound < tdState.tournament.config.totalRounds}
           <button type="button" class="btn btn-primary btn-sm" disabled={busy} onclick={generateNextRound}>
             + {t('generateRound', lang)} 1
           </button>
@@ -785,7 +812,7 @@
             {/if}
           </button>
         {/each}
-        {#if !hasDraft && maxRound < tdState.tournament.config.totalRounds}
+        {#if !locked && !hasDraft && maxRound < tdState.tournament.config.totalRounds}
           <button
             type="button"
             class="round-pill round-pill-add"
@@ -820,7 +847,7 @@
           {/if}
         </div>
 
-        {#if !isDraft && hasRoundMenuActions}
+        {#if !isDraft && !isRoundReadOnly && hasRoundMenuActions}
           <button
             type="button"
             class="more-btn"
@@ -833,6 +860,25 @@
         {/if}
       </div>
     </div>
+
+    {#if isPastRoundLocked}
+      <div class="past-round-lock-bar" role="status">
+        <span class="past-round-lock-text">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+          <span>{t('pastRoundLockedBanner', lang)}</span>
+        </span>
+        <button
+          type="button"
+          class="btn btn-sm"
+          onclick={() => (unlockedRoundNum = activeRound.roundNumber)}
+        >
+          {t('unlockRound', lang)}
+        </button>
+      </div>
+    {/if}
 
     <!-- Single Unified Draft Bar -->
     {#if isDraft}
@@ -861,17 +907,17 @@
             type="button"
             class="btn btn-sm"
             class:btn-primary={swapMode}
-            disabled={busy}
+            disabled={busy || locked}
             onclick={toggleSwapMode}
           >
             ⇄ {swapMode ? t('swapCancel', lang) : t('swapPlayers', lang)}
           </button>
 
-          <button type="button" class="btn btn-sm" disabled={busy} onclick={repairUnlocked}>
+          <button type="button" class="btn btn-sm" disabled={busy || locked} onclick={repairUnlocked}>
             {t('repairUnlocked', lang)}
           </button>
 
-          {#if hasRoundMenuActions}
+          {#if !locked && hasRoundMenuActions}
             <button
               type="button"
               class="more-btn"
@@ -883,7 +929,7 @@
             >···</button>
           {/if}
 
-          <button type="button" class="btn btn-success btn-sm" disabled={busy} onclick={publishActiveRound}>
+          <button type="button" class="btn btn-success btn-sm" disabled={busy || locked} onclick={publishActiveRound}>
             {t('publishRound', lang)} {activeRound.roundNumber}
           </button>
         </div>
@@ -1024,7 +1070,7 @@
                 <!-- White Seat -->
                 <td class="col-white">
                   <div class="player-cell" class:matched-player={wMatch}>
-                    {#if isDraft && swapMode}
+                    {#if isDraft && swapMode && !locked}
                       <button
                         type="button"
                         class="player-pill player-pill-swap"
@@ -1044,7 +1090,7 @@
                           {/if}
                         </span>
                       </button>
-                    {:else if !isDraft && !isBye}
+                    {:else if !isDraft && !isBye && !isRoundReadOnly}
                       <button
                         type="button"
                         class="player-pill player-pill-clickable"
@@ -1106,7 +1152,7 @@
                     </div>
                   {:else}
                     <div class="player-cell" class:matched-player={bMatch}>
-                      {#if isDraft && swapMode}
+                      {#if isDraft && swapMode && !locked}
                         <button
                           type="button"
                           class="player-pill player-pill-swap"
@@ -1122,7 +1168,7 @@
                             {/if}
                           </span>
                         </button>
-                      {:else if !isDraft}
+                      {:else if !isDraft && !isRoundReadOnly}
                         <button
                           type="button"
                           class="player-pill player-pill-clickable"
@@ -1194,6 +1240,7 @@
                           aria-haspopup="menu"
                           aria-expanded={openHcMenu?.gameId === game.id}
                           title={t('editHandicap', lang)}
+                          disabled={locked}
                           onclick={(e) => toggleHcMenu(e, game)}
                         >
                           {game.handicap > 0 ? `H${game.handicap}` : '—'}
@@ -1201,6 +1248,7 @@
                         <button
                           type="button"
                           class="row-icon-btn"
+                          disabled={locked}
                           onclick={() => patchDraftGame(game, { swapColors: true })}
                           title={t('swapColors', lang)}
                           aria-label={t('swapColors', lang)}
@@ -1213,6 +1261,7 @@
                         aria-pressed={game.locked}
                         title={game.locked ? t('unlock', lang) : t('lock', lang)}
                         aria-label={game.locked ? t('unlock', lang) : t('lock', lang)}
+                        disabled={locked}
                         onclick={() => patchDraftGame(game, { locked: !game.locked })}
                       >
                         {#if game.locked}
@@ -1240,6 +1289,7 @@
                           title={game.result === 'white'
                             ? t('clickClearWinnerHint', lang)
                             : t('resultWhiteWin', lang)}
+                          disabled={isRoundReadOnly}
                           onclick={() => toggleQuickResult(game, 'white')}
                         >
                           <span class="res-cb-box" aria-hidden="true">
@@ -1260,6 +1310,7 @@
                           title={game.result === 'black'
                             ? t('clickClearWinnerHint', lang)
                             : t('resultBlackWin', lang)}
+                          disabled={isRoundReadOnly}
                           onclick={() => toggleQuickResult(game, 'black')}
                         >
                           <span class="res-cb-box" aria-hidden="true">
@@ -1281,6 +1332,7 @@
                             title={game.result === 'jigo'
                               ? t('clickClearWinnerHint', lang)
                               : t('resDrawFull', lang)}
+                            disabled={isRoundReadOnly}
                             onclick={() => toggleQuickResult(game, 'jigo')}
                           >
                             <span class="res-cb-box" aria-hidden="true">
@@ -1304,6 +1356,7 @@
                         aria-expanded={openResultMenu?.gameId === game.id}
                         aria-label={t('moreResults', lang)}
                         title={t('moreResults', lang)}
+                        disabled={isRoundReadOnly}
                         onclick={(e) => toggleResultMenu(e, game)}
                       >
                         {#if rareShort}
@@ -2296,5 +2349,33 @@
     .p-rank {
       font-size: 12px;
     }
+  }
+  .past-round-lock-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 7px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--ink-muted);
+    font-size: 13px;
+  }
+  .past-round-lock-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .res-cb:disabled,
+  .more-btn:disabled,
+  .hc-edit-chip:disabled,
+  .row-icon-btn:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+  .res-cb:disabled.checked {
+    opacity: 0.92;
   }
 </style>

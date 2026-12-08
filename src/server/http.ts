@@ -163,7 +163,7 @@ export async function readJsonBody<T = Record<string, unknown>>(request: Request
   }
 }
 
-const INVITE_PATH_TOKEN_RE = /(\/(?:api\/auth\/)?invite\/)[^/?#\s'"<>]+/gi;
+const INVITE_PATH_TOKEN_RE = /(\/(?:api\/auth\/)?(?:invite|reset-password)\/)[^/?#\s'"<>]+/gi;
 const INVITE_QUERY_TOKEN_RE =
   /([?&](?:t|%74)(?:o|%6f)(?:k|%6b)(?:e|%65)(?:n|%6e)=)[^&#\s'"<>]+/gi;
 

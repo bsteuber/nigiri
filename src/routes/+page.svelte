@@ -2,8 +2,9 @@
   import { goto } from '$app/navigation';
   import { apiJson } from '$lib/api.ts';
   import { currentLang, t, type Lang } from '$lib/i18n.ts';
+  import type { TournamentLifecycleStatus } from '$lib/lifecycle.ts';
   import type { PresetId } from '../engine/types.ts';
-  import type { PendingAdminInvite } from '../server/auth.ts';
+  import type { PendingInvite } from '../server/auth.ts';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -11,6 +12,23 @@
   let clientLang = $state<Lang | null>(null);
   const lang = $derived<Lang>(clientLang ?? data.lang);
   $effect(() => currentLang.subscribe((v) => (clientLang = v)));
+
+  const activeTournaments = $derived(
+    data.tournaments.filter((tr) => tr.lifecycleStatus !== 'finished'),
+  );
+  const finishedTournaments = $derived(
+    data.tournaments.filter((tr) => tr.lifecycleStatus === 'finished'),
+  );
+
+  function lifecycleBadge(status: TournamentLifecycleStatus): { label: string; cls: string } {
+    if (status === 'finished') {
+      return { label: t('statusFinished', lang), cls: 'badge-muted' };
+    }
+    if (status === 'in_progress') {
+      return { label: t('statusInProgress', lang), cls: 'badge-green' };
+    }
+    return { label: t('statusSetup', lang), cls: 'badge-amber' };
+  }
 
   let name = $state('');
   let slug = $state('');
@@ -23,19 +41,18 @@
   let creating = $state(false);
   let errorMsg = $state('');
 
-  // Admin TD invite state
+  // TD signup invite state (available to every logged-in user)
   let inviteEmail = $state('');
   let inviteDays = $state(14);
-  let inviteGrantAdmin = $state(false);
   let inviteLoading = $state(false);
   let inviteError = $state('');
   let createdInviteUrl = $state('');
   let copiedInvite = $state(false);
-  let pendingInvitesOverride = $state<PendingAdminInvite[] | null>(null);
+  let pendingInvitesOverride = $state<PendingInvite[] | null>(null);
   const pendingInvites = $derived(pendingInvitesOverride ?? data.pendingInvites ?? []);
 
   async function refreshPendingInvites() {
-    const res = await apiJson<{ invites: PendingAdminInvite[] }>('/api/admin/invites');
+    const res = await apiJson<{ invites: PendingInvite[] }>('/api/invites');
     pendingInvitesOverride = res.invites;
   }
 
@@ -46,17 +63,15 @@
     copiedInvite = false;
     inviteLoading = true;
     try {
-      const res = await apiJson<{ inviteUrl: string }>('/api/admin/invites', {
+      const res = await apiJson<{ inviteUrl: string }>('/api/invites', {
         method: 'POST',
         body: JSON.stringify({
           email: inviteEmail.trim() || null,
-          grantAdmin: inviteGrantAdmin,
           expiresInDays: Number(inviteDays),
         }),
       });
       createdInviteUrl = res.inviteUrl;
       inviteEmail = '';
-      inviteGrantAdmin = false;
       await refreshPendingInvites();
     } catch (err) {
       inviteError = err instanceof Error ? err.message : String(err);
@@ -78,7 +93,7 @@
   async function handleRevokeInvite(id: string) {
     inviteError = '';
     try {
-      await apiJson(`/api/admin/invites/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await apiJson(`/api/invites/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await refreshPendingInvites();
     } catch (err) {
       inviteError = err instanceof Error ? err.message : String(err);
@@ -112,6 +127,39 @@
   }
 </script>
 
+{#snippet tournamentCard(tr: PageData['tournaments'][number])}
+  {@const statusInfo = lifecycleBadge(tr.lifecycleStatus)}
+  <div class="card tournament-card" class:tournament-card-finished={tr.lifecycleStatus === 'finished'}>
+    <div class="tr-head">
+      <div>
+        <h3><a href="/t/{tr.slug}">{tr.name}</a></h3>
+        <div class="tr-meta">
+          <span class="mono">/t/{tr.slug}</span>
+          <span>·</span>
+          <span>{tr.config.startDate}</span>
+          {#if tr.config.location}
+            <span>· {tr.config.location}</span>
+          {/if}
+        </div>
+      </div>
+      <div class="tr-badges">
+        <span class="badge {statusInfo.cls}">{statusInfo.label}</span>
+        <span class="badge badge-blue">{tr.preset}</span>
+      </div>
+    </div>
+
+    <div class="tr-stats">
+      <span>{t('confirmedPlayersCount', lang)}: <strong>{tr.confirmedCount}</strong> / {tr.playerCount}</span>
+      <span>{t('publishedRoundShort', lang)}: <strong>{tr.publishedRound}</strong> / {tr.config.totalRounds}</span>
+    </div>
+
+    <div class="tr-links">
+      <a href="/t/{tr.slug}" class="btn btn-primary btn-sm">{t('tdDesk', lang)}</a>
+      <a href="/p/{tr.slug}" class="btn btn-sm" target="_blank" rel="noopener">{t('publicView', lang)}</a>
+    </div>
+  </div>
+{/snippet}
+
 <div class="container">
   {#if !data.user}
     <div class="hero card">
@@ -129,36 +177,29 @@
         {#if data.tournaments.length === 0}
           <div class="card muted">{t('noTournamentsYet', lang)}</div>
         {:else}
-          <div class="tournament-list">
-            {#each data.tournaments as tr}
-              <div class="card tournament-card">
-                <div class="tr-head">
-                  <div>
-                    <h3><a href="/t/{tr.slug}">{tr.name}</a></h3>
-                    <div class="tr-meta">
-                      <span class="mono">/t/{tr.slug}</span>
-                      <span>·</span>
-                      <span>{tr.config.startDate}</span>
-                      {#if tr.config.location}
-                        <span>· {tr.config.location}</span>
-                      {/if}
-                    </div>
-                  </div>
-                  <span class="badge badge-blue">{tr.preset}</span>
-                </div>
+          {#if activeTournaments.length === 0}
+            <div class="card muted">{t('noActiveTournaments', lang)}</div>
+          {:else}
+            <div class="tournament-list">
+              {#each activeTournaments as tr (tr.id)}
+                {@render tournamentCard(tr)}
+              {/each}
+            </div>
+          {/if}
 
-                <div class="tr-stats">
-                  <span>{t('confirmedPlayersCount', lang)}: <strong>{tr.confirmedCount}</strong> / {tr.playerCount}</span>
-                  <span>{t('publishedRoundShort', lang)}: <strong>{tr.publishedRound}</strong> / {tr.config.totalRounds}</span>
-                </div>
-
-                <div class="tr-links">
-                  <a href="/t/{tr.slug}" class="btn btn-primary btn-sm">{t('tdDesk', lang)}</a>
-                  <a href="/p/{tr.slug}" class="btn btn-sm" target="_blank" rel="noopener">{t('publicView', lang)}</a>
-                </div>
+          {#if finishedTournaments.length > 0}
+            <details class="finished-section" open={activeTournaments.length === 0}>
+              <summary class="finished-summary">
+                <span>{t('finishedTournaments', lang)}</span>
+                <span class="badge badge-muted">{finishedTournaments.length}</span>
+              </summary>
+              <div class="tournament-list finished-list">
+                {#each finishedTournaments as tr (tr.id)}
+                  {@render tournamentCard(tr)}
+                {/each}
               </div>
-            {/each}
-          </div>
+            </details>
+          {/if}
         {/if}
       </section>
 
@@ -221,78 +262,70 @@
           </form>
         </section>
 
-        {#if data.user.isAdmin}
-          <section class="card invite-card">
-            <h2>{t('adminInvitesTitle', lang)}</h2>
-            <p class="muted small-hint">{t('adminInvitesHint', lang)}</p>
-            {#if inviteError}
-              <div class="alert alert-error">{inviteError}</div>
-            {/if}
-            <form onsubmit={handleCreateInvite} class="form-stack">
+        <section class="card invite-card">
+          <h2>{t('invitesTitle', lang)}</h2>
+          <p class="muted small-hint">{t('invitesHint', lang)}</p>
+          {#if inviteError}
+            <div class="alert alert-error">{inviteError}</div>
+          {/if}
+          <form onsubmit={handleCreateInvite} class="form-stack">
+            <label class="field">
+              <span>{t('inviteEmailOptional', lang)}</span>
+              <input
+                class="input"
+                type="email"
+                bind:value={inviteEmail}
+                placeholder={t('inviteEmailPlaceholder', lang)}
+              />
+            </label>
+
+            <div class="row-2">
               <label class="field">
-                <span>{t('inviteEmailOptional', lang)}</span>
-                <input
-                  class="input"
-                  type="email"
-                  bind:value={inviteEmail}
-                  placeholder={t('inviteEmailPlaceholder', lang)}
-                />
+                <span>{t('inviteValidDays', lang)}</span>
+                <select class="select" bind:value={inviteDays}>
+                  <option value={7}>{t('inviteDays7', lang)}</option>
+                  <option value={14}>{t('inviteDays14', lang)}</option>
+                  <option value={30}>{t('inviteDays30', lang)}</option>
+                </select>
               </label>
+              <div class="field-spacer"></div>
+            </div>
 
-              <div class="row-2">
-                <label class="field">
-                  <span>{t('inviteValidDays', lang)}</span>
-                  <select class="select" bind:value={inviteDays}>
-                    <option value={7}>{t('inviteDays7', lang)}</option>
-                    <option value={14}>{t('inviteDays14', lang)}</option>
-                    <option value={30}>{t('inviteDays30', lang)}</option>
-                  </select>
-                </label>
-                <div class="field-spacer"></div>
-              </div>
+            <button type="submit" class="btn" disabled={inviteLoading}>
+              {t('createInviteLink', lang)}
+            </button>
+          </form>
 
-              <label class="check-field">
-                <input type="checkbox" bind:checked={inviteGrantAdmin} />
-                <span>{t('inviteGrantAdmin', lang)}</span>
-              </label>
-
-              <button type="submit" class="btn" disabled={inviteLoading}>
-                {t('createInviteLink', lang)}
+          {#if createdInviteUrl}
+            <div class="invite-result">
+              <input class="input mono invite-url-input" readonly value={createdInviteUrl} />
+              <button type="button" class="btn btn-sm" onclick={copyInviteUrl}>
+                {copiedInvite ? t('copied', lang) : t('copyLink', lang)}
               </button>
-            </form>
+            </div>
+          {/if}
 
-            {#if createdInviteUrl}
-              <div class="invite-result">
-                <input class="input mono invite-url-input" readonly value={createdInviteUrl} />
-                <button type="button" class="btn btn-sm" onclick={copyInviteUrl}>
-                  {copiedInvite ? t('copied', lang) : t('copyLink', lang)}
-                </button>
-              </div>
-            {/if}
-
-            {#if pendingInvites.length > 0}
-              <div class="pending-block">
-                <h3>{t('pendingInvites', lang)} ({pendingInvites.length})</h3>
-                <ul class="pending-list">
-                  {#each pendingInvites as inv (inv.id)}
-                    <li>
-                      <div class="pending-meta">
-                        <span class="pending-email">{inv.email ?? t('anyEmail', lang)}</span>
-                        <span class="badge">{inv.grantAdmin ? t('adminRoleBadge', lang) : t('tdRoleBadge', lang)}</span>
-                        <span class="muted pending-exp">{t('expiresOn', lang)} {inv.expiresAt.slice(0, 10)}</span>
-                      </div>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onclick={() => handleRevokeInvite(inv.id)}
-                      >{t('revokeInvite', lang)}</button>
-                    </li>
-                  {/each}
-                </ul>
-              </div>
-            {/if}
-          </section>
-        {/if}
+          {#if pendingInvites.length > 0}
+            <div class="pending-block">
+              <h3>{t('pendingInvites', lang)} ({pendingInvites.length})</h3>
+              <ul class="pending-list">
+                {#each pendingInvites as inv (inv.id)}
+                  <li>
+                    <div class="pending-meta">
+                      <span class="pending-email">{inv.email ?? t('anyEmail', lang)}</span>
+                      <span class="muted pending-exp">{t('expiresOn', lang)} {inv.expiresAt.slice(0, 10)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onclick={() => handleRevokeInvite(inv.id)}
+                    >{t('revokeInvite', lang)}</button>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        </section>
       </div>
     </div>
   {/if}
@@ -357,11 +390,22 @@
     margin: 0;
     font-size: 17px;
   }
+  .tournament-card-finished {
+    background: var(--surface);
+    opacity: 0.92;
+  }
   .tr-head {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
     gap: 10px;
+  }
+  .tr-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
   .tr-meta {
     font-size: 13px;
@@ -384,6 +428,26 @@
   .tr-links {
     display: flex;
     gap: 8px;
+  }
+  .finished-section {
+    margin-top: 18px;
+  }
+  .finished-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    padding: 4px 0;
+    user-select: none;
+  }
+  .finished-summary:hover {
+    color: var(--ink);
+  }
+  .finished-list {
+    margin-top: 10px;
   }
   .create-card {
     container-type: inline-size;
@@ -429,13 +493,6 @@
   .small-hint {
     font-size: 13px;
     margin: -4px 0 12px;
-  }
-  .check-field {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    cursor: pointer;
   }
   .invite-result {
     display: flex;

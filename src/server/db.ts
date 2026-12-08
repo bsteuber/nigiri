@@ -16,7 +16,6 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
-  is_admin INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 
@@ -28,6 +27,16 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id);
 
 CREATE TABLE IF NOT EXISTS tournaments (
   id TEXT PRIMARY KEY,
@@ -53,8 +62,7 @@ CREATE TABLE IF NOT EXISTS tournament_directors (
 CREATE TABLE IF NOT EXISTS invites (
   id TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL CHECK(kind IN ('admin', 'co_td')),
-  grant_admin INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL CHECK(kind IN ('signup', 'co_td')),
   tournament_id TEXT REFERENCES tournaments(id) ON DELETE CASCADE,
   email TEXT,
   created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -64,6 +72,7 @@ CREATE TABLE IF NOT EXISTS invites (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_invites_tournament ON invites(tournament_id);
+CREATE INDEX IF NOT EXISTS idx_invites_creator ON invites(created_by, kind);
 
 CREATE TABLE IF NOT EXISTS players (
   id TEXT PRIMARY KEY,
@@ -210,11 +219,65 @@ export function migrateDatabase(db: Database): void {
     db.exec('ALTER TABLE games DROP COLUMN komi');
   }
 
+  // Schema v4: drop global admin privileges & migrate legacy 'admin' invites to 'signup'
+  const userCols = new Set(
+    db.query<{ name: string }, []>('PRAGMA table_info(users)').all().map((c) => c.name),
+  );
+  if (userCols.has('is_admin')) {
+    db.exec('ALTER TABLE users DROP COLUMN is_admin');
+  }
+
+  const inviteCols = new Set(
+    db.query<{ name: string }, []>('PRAGMA table_info(invites)').all().map((c) => c.name),
+  );
+  const invitesTableSql =
+    db
+      .query<{ sql: string | null }, []>(
+        `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'invites'`,
+      )
+      .get()?.sql ?? '';
+  if (inviteCols.has('grant_admin') || invitesTableSql.includes("'admin'")) {
+    const migrateInvites = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE invites_v4 (
+          id TEXT PRIMARY KEY,
+          token_hash TEXT NOT NULL UNIQUE,
+          kind TEXT NOT NULL CHECK(kind IN ('signup', 'co_td')),
+          tournament_id TEXT REFERENCES tournaments(id) ON DELETE CASCADE,
+          email TEXT,
+          created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          expires_at TEXT NOT NULL,
+          used_at TEXT,
+          used_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO invites_v4
+          (id, token_hash, kind, tournament_id, email, created_by, expires_at, used_at, used_by, created_at)
+        SELECT id,
+               token_hash,
+               CASE WHEN kind = 'admin' THEN 'signup' ELSE kind END,
+               tournament_id,
+               email,
+               created_by,
+               expires_at,
+               used_at,
+               used_by,
+               created_at
+        FROM invites;
+        DROP TABLE invites;
+        ALTER TABLE invites_v4 RENAME TO invites;
+        CREATE INDEX IF NOT EXISTS idx_invites_tournament ON invites(tournament_id);
+        CREATE INDEX IF NOT EXISTS idx_invites_creator ON invites(created_by, kind);
+      `);
+    });
+    migrateInvites();
+  }
+
   const existing = db
     .query<{ value: string }, [string]>('SELECT value FROM meta WHERE key = ?')
     .get('schema_version');
-  if (!existing || existing.value !== '3') {
-    setMeta(db, 'schema_version', '3');
+  if (!existing || existing.value !== '4') {
+    setMeta(db, 'schema_version', '4');
   }
 }
 

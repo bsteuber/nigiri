@@ -17,7 +17,7 @@ export const GET: RequestHandler = ({ params, locals }) => {
     const tournament = requireTournamentAccess(db, params.slug, locals.user);
     // Lazy 24h stale-while-revalidate EGD mirror check when TD opens tournament
     maybeTriggerEgdRefresh(db);
-    return json(getFullTdTournamentState(db, tournament), {
+    return json(getFullTdTournamentState(db, tournament, locals.user!), {
       headers: { 'Cache-Control': 'no-store' },
     });
   } catch (err) {
