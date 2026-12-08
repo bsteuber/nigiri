@@ -194,37 +194,40 @@ describe('pairing warning formatting & rematch matching', () => {
     );
   });
 
-  test('reconciles missing/obsolete REMATCH, strips retired LARGE_SCORE_GAP, and drops yellow warnings on published rounds', () => {
+  test('reconciles missing/obsolete REMATCH and DOUBLE_BYE (including imported rounds), strips retired LARGE_SCORE_GAP, and drops yellow warnings on published rounds', () => {
     const priorRounds = [
       {
         roundNumber: 1,
         games: [
           { whiteId: 'p1', blackId: 'p2' },
           { whiteId: 'p3', blackId: 'p4' },
+          { whiteId: 'p5', blackId: null },
         ],
       },
     ];
 
-    // Legacy round with empty stored warnings despite p1 vs p2 repeating Round 1
+    // Legacy or imported published round with empty stored warnings despite rematch + repeat bye
     const missingStored = {
       roundNumber: 2,
-      status: 'draft' as const,
+      status: 'published' as const,
       games: [
         { id: 'g1', table: 1, whiteId: 'p2', blackId: 'p1' },
-        { id: 'g2', table: 2, whiteId: 'p3', blackId: 'p5' },
+        { id: 'g2', table: 2, whiteId: 'p3', blackId: 'p6' },
+        { id: 'g3', table: 0, whiteId: 'p5', blackId: null },
       ],
       warnings: [] as PairingWarning[],
     };
     const reconciledMissing = reconcileRoundWarnings(missingStored, priorRounds);
-    expect(reconciledMissing).toHaveLength(1);
-    expect(reconciledMissing[0]!.code).toBe('REMATCH');
+    expect(reconciledMissing.map((w) => w.code)).toEqual(['REMATCH', 'DOUBLE_BYE']);
     expect(reconciledMissing[0]!.table).toBe(1);
     expect(reconciledMissing[0]!.previousRounds).toEqual([1]);
+    expect(reconciledMissing[1]!.playerIds).toEqual(['p5']);
+    expect(reconciledMissing[1]!.table).toBe(0);
     expect(findRematchWarningsByGame(missingStored, priorRounds).get('g1')?.previousRounds).toEqual([
       1,
     ]);
 
-    // Legacy draft with obsolete REMATCH + retired LARGE_SCORE_GAP + valid yellow/red warnings
+    // Legacy draft with obsolete REMATCH + obsolete DOUBLE_BYE + retired LARGE_SCORE_GAP + valid yellow/red warnings
     const legacyMixedWarnings = [
       {
         code: 'REMATCH' as const,
@@ -245,7 +248,7 @@ describe('pairing warning formatting & rematch matching', () => {
       },
       {
         code: 'DOUBLE_BYE' as const,
-        message: 'Novak Mila received more than one bye',
+        message: 'Obsolete bye warning for Novak Mila',
         playerIds: ['p3'],
         table: 0,
       },
@@ -266,6 +269,7 @@ describe('pairing warning formatting & rematch matching', () => {
     const draftGames = [
       { id: 'g1', table: 1, whiteId: 'p1', blackId: 'p3' },
       { id: 'g2', table: 2, whiteId: 'p2', blackId: 'p4' },
+      { id: 'g3', table: 0, whiteId: 'p5', blackId: null },
     ];
 
     const reconciledDraft = reconcileRoundWarnings(
@@ -273,18 +277,20 @@ describe('pairing warning formatting & rematch matching', () => {
       priorRounds,
     );
     expect(reconciledDraft.map((w) => w.code)).toEqual([
-      'FORBIDDEN_BROKEN',
       'DOUBLE_BYE',
+      'FORBIDDEN_BROKEN',
       'UNWANTED_PAIRED',
       'INCOMPLETE_PRIOR_ROUND',
     ]);
+    // Reconciled DOUBLE_BYE reflects actual repeat-bye player p5, not obsolete stored p3
+    expect(reconciledDraft[0]!.playerIds).toEqual(['p5']);
 
     // Once published, yellow warnings drop while red warnings remain
     const reconciledPublished = reconcileRoundWarnings(
       { roundNumber: 2, status: 'published', games: draftGames, warnings: legacyMixedWarnings },
       priorRounds,
     );
-    expect(reconciledPublished.map((w) => w.code)).toEqual(['FORBIDDEN_BROKEN', 'DOUBLE_BYE']);
+    expect(reconciledPublished.map((w) => w.code)).toEqual(['DOUBLE_BYE', 'FORBIDDEN_BROKEN']);
     expect(
       findRematchWarningsByGame(
         { roundNumber: 2, status: 'published', games: draftGames, warnings: legacyMixedWarnings },

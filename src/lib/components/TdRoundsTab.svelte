@@ -5,7 +5,7 @@
   import { effectiveRank, formatRank } from '../../engine/rank.ts';
   import type { GameResult } from '../../engine/types.ts';
   import type { FullTdTournamentState, StoredGame, StoredPlayer } from '../../server/tournaments.ts';
-  import { apiJson } from '$lib/api.ts';
+  import { ApiError, apiJson } from '$lib/api.ts';
   import { t, type Lang } from '$lib/i18n.ts';
   import { isPastCompletedRound } from '$lib/lifecycle.ts';
   import type { createOfflineQueue } from '$lib/offline.ts';
@@ -534,10 +534,10 @@
       confirmIncompletePair = true;
       return;
     }
-    void generateNextRound();
+    void generateNextRound(false);
   }
 
-  async function generateNextRound() {
+  async function generateNextRound(allowIncompletePriorRounds = false) {
     if (locked) return;
     confirmIncompletePair = false;
     busy = true;
@@ -546,13 +546,23 @@
     try {
       const res = await apiJson<{ round: { roundNumber: number } }>(
         `/api/tournaments/${encodeURIComponent(slug)}/rounds`,
-        { method: 'POST', body: JSON.stringify({}) },
+        {
+          method: 'POST',
+          body: JSON.stringify(
+            allowIncompletePriorRounds ? { allowIncompletePriorRounds: true } : {},
+          ),
+        },
       );
       pendingSelectedRound = res.round.roundNumber;
       exitSwapMode();
       await onRefresh();
     } catch (err) {
-      feedback = { kind: 'error', text: err instanceof Error ? err.message : String(err) };
+      if (err instanceof ApiError && err.code === 'incomplete_prior_rounds') {
+        await onRefresh();
+        confirmIncompletePair = true;
+      } else {
+        feedback = { kind: 'error', text: err instanceof Error ? err.message : String(err) };
+      }
     } finally {
       busy = false;
     }
@@ -842,7 +852,7 @@
       <div class="pre-round-top">
         <div class="muted">{t('noRoundsYet', lang)}</div>
         {#if !locked && !hasDraft && maxRound < tdState.tournament.config.totalRounds}
-          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onclick={generateNextRound}>
+          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onclick={() => generateNextRound(false)}>
             + {t('generateRound', lang)} 1
           </button>
         {/if}
@@ -948,6 +958,7 @@
               disabled={busy}
               onclick={() => {
                 confirmIncompletePair = false;
+                searchQuery = '';
                 pendingSelectedRound = null;
                 selectedRoundNum = firstIncompleteRound;
                 exitSwapMode();
@@ -961,7 +972,7 @@
             type="button"
             class="btn btn-primary btn-sm"
             disabled={busy}
-            onclick={generateNextRound}
+            onclick={() => generateNextRound(true)}
           >
             {t('pairRoundAnyway', lang)} ({t('round', lang)} {maxRound + 1})
           </button>
@@ -1129,6 +1140,7 @@
                   type="button"
                   class="warn-jump-link"
                   onclick={() => {
+                    searchQuery = '';
                     pendingSelectedRound = null;
                     selectedRoundNum = jumpRound;
                     exitSwapMode();

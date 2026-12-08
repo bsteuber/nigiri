@@ -267,8 +267,9 @@ export function formatRematchTooltip(previousRounds: ReadonlyArray<number>, lang
 
 /**
  * Reconcile a round's stored warnings against its actual games and prior rounds so legacy
- * pre-upgrade drafts/rounds never hide an active rematch, never display an obsolete rematch
- * or retired LARGE_SCORE_GAP warning, and drop soft draft warnings once published.
+ * pre-upgrade or imported rounds never hide an active rematch or repeat bye, never display
+ * obsolete rematch/repeat-bye or retired LARGE_SCORE_GAP warnings, and drop soft draft
+ * warnings once published.
  */
 export function reconcileRoundWarnings(
   round: {
@@ -280,10 +281,14 @@ export function reconcileRoundWarnings(
   priorRounds: ReadonlyArray<WarningPriorRound>,
 ): PairingWarning[] {
   const playedRoundsByPair = new Map<string, number[]>();
+  const priorByePlayerIds = new Set<string>();
   for (const r of priorRounds) {
     if (r.roundNumber >= round.roundNumber) continue;
     for (const g of r.games) {
-      if (g.blackId === null) continue;
+      if (g.blackId === null) {
+        priorByePlayerIds.add(g.whiteId);
+        continue;
+      }
       const pk = pairIdKey(g.whiteId, g.blackId);
       const list = playedRoundsByPair.get(pk);
       if (list) {
@@ -305,8 +310,19 @@ export function reconcileRoundWarnings(
   });
 
   const liveRematches: PairingWarning[] = [];
+  const liveDoubleByes: PairingWarning[] = [];
   for (const g of orderedGames) {
-    if (g.blackId === null) continue;
+    if (g.blackId === null) {
+      if (priorByePlayerIds.has(g.whiteId)) {
+        liveDoubleByes.push({
+          code: 'DOUBLE_BYE',
+          message: 'Player received more than one bye',
+          playerIds: [g.whiteId],
+          table: 0,
+        });
+      }
+      continue;
+    }
     const prevRounds = playedRoundsByPair.get(pairIdKey(g.whiteId, g.blackId));
     if (!prevRounds || prevRounds.length === 0) continue;
     const roundSuffix =
@@ -323,14 +339,14 @@ export function reconcileRoundWarnings(
   }
 
   const isPublished = round.status === 'published';
-  const nonRematchWarnings = round.warnings.filter((w) => {
+  const otherStoredWarnings = round.warnings.filter((w) => {
     const code = w.code as string;
-    if (code === 'REMATCH' || code === 'LARGE_SCORE_GAP') return false;
+    if (code === 'REMATCH' || code === 'DOUBLE_BYE' || code === 'LARGE_SCORE_GAP') return false;
     if (isPublished && !isHighSeverityWarningCode(code)) return false;
     return true;
   });
 
-  return [...liveRematches, ...nonRematchWarnings];
+  return [...liveRematches, ...liveDoubleByes, ...otherStoredWarnings];
 }
 
 export function formatPairingWarning(

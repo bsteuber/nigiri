@@ -321,7 +321,9 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
 
         // 7. Round 2 draft hidden while Round 1 remains live; Undo removes draft & preserves full audit snapshot
         const pubUpdatedBeforeR2 = getPublicTournamentState(db, 'pincer-3')!.updatedAt;
-        const draft2 = generateDraftRound(db, getTournamentById(db, tournament.id)!, td);
+        const draft2 = generateDraftRound(db, getTournamentById(db, tournament.id)!, td, {
+          allowIncompletePriorRounds: true,
+        });
         expect(draft2.roundNumber).toBe(2);
         expect(draft2.status).toBe('draft');
         expect(getPublicTournamentState(db, 'pincer-3')!.rounds.length).toBe(1);
@@ -796,8 +798,24 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
         updateGame(db, tournament, g.id, td, { result: 'white', expectedVersion: g.version });
       }
 
-      // Generate Round 2 while Round 1 Board 1 is still open -> INCOMPLETE_PRIOR_ROUND warning appears
-      const r2Draft = generateDraftRound(db, tournament, td);
+      // Stale director session / unconfirmed pairing must be rejected with 409 when prior rounds are open
+      let blockedErr: unknown;
+      try {
+        generateDraftRound(db, tournament, td);
+      } catch (err) {
+        blockedErr = err;
+      }
+      expect(blockedErr).toBeInstanceOf(ServiceError);
+      expect((blockedErr as ServiceError).status).toBe(409);
+      expect((blockedErr as ServiceError).code).toBe('incomplete_prior_rounds');
+      expect((blockedErr as ServiceError).details).toEqual({
+        incompleteRounds: [{ roundNumber: 1, openCount: 1, tables: [1] }],
+      });
+
+      // Explicit confirmation allows generating Round 2 while Round 1 Board 1 is still open -> INCOMPLETE_PRIOR_ROUND warning appears
+      const r2Draft = generateDraftRound(db, tournament, td, {
+        allowIncompletePriorRounds: true,
+      });
       const incompleteWarn = r2Draft.warnings.find((w) => w.code === 'INCOMPLETE_PRIOR_ROUND');
       expect(incompleteWarn).toBeDefined();
       expect(incompleteWarn!.incompleteRounds).toEqual([
@@ -821,7 +839,21 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
       });
       expect(afterColorFlip.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(true);
 
-      // Re-pairing Round 2 now sees all Round 1 results recorded and clears the warning
+      // Lock EVERY game (including the bye) and click Re-pair unlocked:
+      // because zero games were re-paired, INCOMPLETE_PRIOR_ROUND must remain preserved!
+      for (const g of afterColorFlip.games) {
+        updateGame(db, tournament, g.id, td, { locked: true, expectedVersion: g.version });
+      }
+      const afterAllLockedRepair = repairUnlockedGames(db, tournament, 2, td);
+      expect(afterAllLockedRepair.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(true);
+      expect(afterAllLockedRepair.games.map((g) => g.id).sort()).toEqual(
+        afterColorFlip.games.map((g) => g.id).sort(),
+      );
+
+      // Unlock games and re-pair: now Round 2 actually re-pairs with complete Round 1 results and clears the warning
+      for (const g of afterAllLockedRepair.games) {
+        updateGame(db, tournament, g.id, td, { locked: false, expectedVersion: g.version });
+      }
       const afterRepair = repairUnlockedGames(db, tournament, 2, td);
       expect(afterRepair.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(false);
 

@@ -755,13 +755,31 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
       expect(rowHtml).toContain('Jigo');
     }
 
-    // Draft round 3 must not leak on public print route
-    const genR3Res = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {
+    // Unconfirmed Round 3 generation while Round 2 still has unrecorded results must return 409
+    const blockedR3Res = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({}),
     });
+    expect(blockedR3Res.status).toBe(409);
+    const blockedR3Body = (await blockedR3Res.json()) as {
+      error: string;
+      incompleteRounds?: Array<{ roundNumber: number; openCount: number }>;
+    };
+    expect(blockedR3Body.error).toBe('incomplete_prior_rounds');
+    expect(blockedR3Body.incompleteRounds?.[0]?.roundNumber).toBe(2);
+
+    // Draft round 3 with explicit confirmation succeeds and must not leak on public print route
+    const genR3Res = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ allowIncompletePriorRounds: true }),
+    });
     expect(genR3Res.status).toBe(201);
+    const genR3Body = (await genR3Res.json()) as {
+      round: { warnings: Array<{ code: string }> };
+    };
+    expect(genR3Body.round.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(true);
     const pubPrintDraftRes = await fetch(`${baseUrl}/p/live-http-cup/print/pairings/3`);
     expect(pubPrintDraftRes.status).toBe(404);
 

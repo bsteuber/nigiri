@@ -4,7 +4,7 @@ import { resolveEffectiveConfig } from '../engine/macmahon.ts';
 import { evaluateRoundWarnings, pairRound } from '../engine/pairer.ts';
 import { computeHistory } from '../engine/scoring.ts';
 import type { GameResult, PairingWarning } from '../engine/types.ts';
-import { isHighSeverityWarningCode } from '../lib/warnings.ts';
+import { findIncompletePublishedRounds, isHighSeverityWarningCode } from '../lib/warnings.ts';
 import type { AuthUser } from './auth.ts';
 import { logAudit, nowIso, randomId } from './db.ts';
 import { publicSseHub } from './sse.ts';
@@ -141,7 +141,11 @@ export function generateDraftRound(
   db: Database,
   tournament: TournamentRow,
   user: AuthUser,
-  options: { manualByePlayerId?: string; randomSeed?: number } = {},
+  options: {
+    manualByePlayerId?: string;
+    randomSeed?: number;
+    allowIncompletePriorRounds?: boolean;
+  } = {},
 ): StoredRound {
   const rounds = listRoundsWithGames(db, tournament.id);
   const existingDraft = rounds.find((r) => r.status === 'draft');
@@ -191,6 +195,19 @@ export function generateDraftRound(
         'Selected manual bye player is not confirmed and participating in this round',
       );
     }
+  }
+
+  const incompletePriorRounds = findIncompletePublishedRounds(rounds, nextRound);
+  if (incompletePriorRounds.length > 0 && !options.allowIncompletePriorRounds) {
+    const summary = incompletePriorRounds
+      .map((r) => `Round ${r.roundNumber} (${r.openCount})`)
+      .join(', ');
+    throw new ServiceError(
+      409,
+      'incomplete_prior_rounds',
+      `Unrecorded results remain in ${summary}. Confirm pairing anyway or enter them first.`,
+      { incompleteRounds: incompletePriorRounds },
+    );
   }
 
   const priorGames = rounds.flatMap((r) => r.games);
@@ -248,6 +265,18 @@ export function generateDraftRound(
         400,
         'max_rounds_reached',
         `Tournament is configured for ${freshTournament.config.totalRounds} rounds.`,
+      );
+    }
+    const freshIncompletePriorRounds = findIncompletePublishedRounds(freshRounds, freshNextRound);
+    if (freshIncompletePriorRounds.length > 0 && !options.allowIncompletePriorRounds) {
+      const summary = freshIncompletePriorRounds
+        .map((r) => `Round ${r.roundNumber} (${r.openCount})`)
+        .join(', ');
+      throw new ServiceError(
+        409,
+        'incomplete_prior_rounds',
+        `Unrecorded results remain in ${summary}. Confirm pairing anyway or enter them first.`,
+        { incompleteRounds: freshIncompletePriorRounds },
       );
     }
 
@@ -620,11 +649,23 @@ export function repairUnlockedGames(
       );
     }
 
+    const repairedAnyGame =
+      target.games.some((g) => !lockedIds.has(g.id)) ||
+      result.games.some((g) => !lockedIds.has(g.id));
+    const nextWarnings = repairedAnyGame
+      ? result.warnings
+      : [
+          ...result.warnings.filter((w) => w.code !== 'INCOMPLETE_PRIOR_ROUND'),
+          ...target.warnings.filter(
+            (w): w is PairingWarning => w.code === 'INCOMPLETE_PRIOR_ROUND',
+          ),
+        ];
+
     db.query(
       `UPDATE rounds SET version = version + 1, warnings_json = ?, stats_json = ?, updated_at = ?
        WHERE tournament_id = ? AND round_number = ?`,
     ).run(
-      JSON.stringify(result.warnings),
+      JSON.stringify(nextWarnings),
       JSON.stringify(result.stats),
       now,
       tournament.id,
