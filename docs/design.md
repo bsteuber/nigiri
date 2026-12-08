@@ -39,7 +39,7 @@ Pure TypeScript module with zero DOM/DB/network dependencies, split into two dec
 
 1. **Matching kernel (`src/engine/mwpm.ts`):**
    - `solveMaxWeightMatching(nodeCount, edges, options)` — exact Edmonds primal-dual blossom algorithm using exact safe-integer dual arithmetic (no floating-point slack drift).
-   - **EGC-scale performance gate:** Pairs 1,500 active players in ≤ 200 ms. For large fields (`n > 150`), `pairRound` builds a safe score-band sparse graph first and automatically widens/falls back to the complete graph if infeasible. If pure TS ever exceeds budget, the kernel interface allows swapping in a Rust→WASM Blossom V solver without touching cost logic.
+   - **EGC-scale performance gate:** Pairs 1,500 active players in ≤ 200 ms with provable global optimality. For large fields (`n > 150`), `pairRound` solves an initial sparse candidate graph and runs exact LP dual pricing (delayed column generation) over all omitted edges until zero dual-violating edges remain (falling back to the complete graph if needed). If pure TS ever exceeds budget, the kernel interface allows swapping in a Rust→WASM Blossom V solver without touching cost logic.
 
 2. **Unified parametrized EGF/OpenGotha cost & scoring model (`src/engine/scoring.ts`, `src/engine/handicap.ts`, `src/engine/pairer.ts`):**
    - **Base criteria:** avoid duplicate games (`5e14`), forbidden/unwanted pair constraints, optional deterministic/random noise, color balance (`1e3` on even games; rematch color inversion per EGF rules).

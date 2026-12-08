@@ -334,7 +334,7 @@ export interface PairRoundResult {
     bandWideningPasses: number;
     matchingMs: number;
     totalMs: number;
-    /** Exact scaled integer total matching weight (provably globally optimal). */
+    /** Scaled total matching weight (exact within IEEE-754 safe integer range). */
     totalWeight: number;
   };
 }

@@ -47,8 +47,10 @@ export interface MatchingResult {
   mate: Int32Array;
   /** List of matched unordered pairs [u, v] with u < v. */
   pairs: Array<[number, number]>;
-  /** Sum of weights of matched edges. */
+  /** Sum of weights of matched edges (exact within IEEE-754 safe integer range; use `totalWeightBig` beyond 2^53). */
   totalWeight: number;
+  /** Exact arbitrary-precision sum of weights of matched edges. */
+  totalWeightBig: bigint;
   /**
    * Verified exact LP dual solution (present only when `options.includeDuals` is true,
    * a perfect matching was found, and the exact primal-dual optimality certificate passed).
@@ -109,7 +111,7 @@ export function solveMaxWeightMatching(
   const n = nodeCount;
 
   if (n <= 0 || rawEdges.length === 0) {
-    return { mate: new Int32Array(Math.max(0, n)).fill(-1), pairs: [], totalWeight: 0 };
+    return { mate: new Int32Array(Math.max(0, n)).fill(-1), pairs: [], totalWeight: 0, totalWeightBig: 0n };
   }
 
   // Deduplicate parallel edges (keep maximum weight) and ignore self-loops.
@@ -137,7 +139,7 @@ export function solveMaxWeightMatching(
 
   const m = dedup.size;
   if (m === 0) {
-    return { mate: new Int32Array(n).fill(-1), pairs: [], totalWeight: 0 };
+    return { mate: new Int32Array(n).fill(-1), pairs: [], totalWeight: 0, totalWeightBig: 0n };
   }
 
   // Flat edge arrays
@@ -1032,8 +1034,8 @@ function runEdmondsNumber(
   }
 
   return duals !== undefined
-    ? { mate, pairs, totalWeight: Number(totalWeightBig), duals }
-    : { mate, pairs, totalWeight: Number(totalWeightBig) };
+    ? { mate, pairs, totalWeight: Number(totalWeightBig), totalWeightBig, duals }
+    : { mate, pairs, totalWeight: Number(totalWeightBig), totalWeightBig };
 }
 
 /**
@@ -1578,5 +1580,5 @@ function runEdmondsBigInt(
     }
   }
 
-  return { mate, pairs, totalWeight: Number(totalWeightBig) };
+  return { mate, pairs, totalWeight: Number(totalWeightBig), totalWeightBig };
 }

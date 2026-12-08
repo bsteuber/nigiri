@@ -454,6 +454,64 @@ describe('pairRound (MacMahon & Swiss)', () => {
     const denseRand = pairRound(players, [], randConfig, 1, { randomSeed: 4242, forceExactDense: true });
     expect(sparseRand.stats.usedSparseBand).toBe(true);
     expect(sparseRand.stats.totalWeight).toBe(denseRand.stats.totalWeight);
+
+    // Regression: non-32-bit score groups (e.g. nbwValueAbsent=2^31 with roundDownScore=false) must not truncate
+    const hugeAbsentConfig = createTournamentConfig('swiss', {
+      totalRounds: 3,
+      main: {
+        ...swissConfig.main,
+        roundDownScore: false,
+        nbwValueAbsent: 2 ** 31,
+      },
+    });
+    const r1WithAbsentees = swissPrior.filter((g) => g.round === 1).slice(0, 99);
+    const sparseHuge = pairRound(players, r1WithAbsentees, hugeAbsentConfig, 2);
+    const denseHuge = pairRound(players, r1WithAbsentees, hugeAbsentConfig, 2, { forceExactDense: true });
+    expect(sparseHuge.stats.totalWeight).toBe(denseHuge.stats.totalWeight);
+
+    // Regression: player IDs containing NUL ('\0') must still honor forbidden/unwanted/rematch constraints
+    const nulPlayers = buildRoster(['2d', '2d', '2d', '2d']).map((p, i) => ({
+      ...p,
+      id: i === 0 ? 'a\0b' : i === 1 ? 'c' : p.id,
+    }));
+    const nulConstraints: PairConstraint[] = [
+      { playerA: 'a\0b', playerB: 'c', kind: 'forbidden' },
+    ];
+    const nulR1 = pairRound(nulPlayers, [], swissConfig, 1, { constraints: nulConstraints });
+    expect(nulR1.warnings.filter((w) => w.code === 'FORBIDDEN_BROKEN')).toHaveLength(0);
+    for (const g of nulR1.games) {
+      expect(new Set([g.whiteId, g.blackId])).not.toEqual(new Set(['a\0b', 'c']));
+    }
+
+    // Regression: fractional handicap cap (-0.5) + correction (0.5) keeps 1d vs 1k even for color-balance bonus
+    const fracPlayers = buildRoster(['1d', '1k', '1d', '1k']);
+    const fracConfig = createTournamentConfig('classic-macmahon', {
+      totalRounds: 3,
+      macmahon: { mmFloor: -20, mmBar: 0, autoBar: false, supergroupEnabled: false },
+      handicap: { useMMS: false, rankThreshold: -0.5, correction: 0.5, ceiling: 9, evenKomi: 6.5, handicapKomi: 0.5 },
+      main: {
+        ...mmConfig.main,
+        scoreWeight: 0,
+        drawUpDownWeight: 0,
+        seedingWeight: 0,
+      },
+      geo: {
+        ...mmConfig.geo,
+        avoidSameGeo: 0,
+      },
+      base: {
+        ...mmConfig.base,
+        colorBalanceWeight: 1000,
+      },
+    });
+    const fracPrior: Game[] = [
+      { id: 'f1', round: 1, table: 1, whiteId: 'p1', blackId: 'p3', handicap: 0, result: 'white' },
+      { id: 'f2', round: 1, table: 2, whiteId: 'p2', blackId: 'p4', handicap: 0, result: 'white' },
+    ];
+    // After R1: p1(+1,1d) and p4(-1,1k) have opposite color balances; with cap -0.5 & correction 0.5 they are even (hd=0)
+    const fracR2 = pairRound(fracPlayers, fracPrior, fracConfig, 2);
+    const fracPairs = fracR2.games.map((g) => [g.whiteId, g.blackId!].sort().join('-')).sort();
+    expect(fracPairs).toEqual(['p1-p4', 'p2-p3']);
   });
 
   test('bye selection avoids forcing a forbidden pair and locked-bye invariants are enforced', () => {

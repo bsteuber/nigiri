@@ -216,6 +216,16 @@ describe('solveMaxWeightMatching (Edmonds Blossom)', () => {
     const res = solveMaxWeightMatching(40, edges, { maxCardinality: true });
     expect(res.pairs.length).toBe(20);
     expect(res.totalWeight).toBe(10);
+    expect(res.totalWeightBig).toBe(10n);
+
+    // Exact BigInt totalWeightBig preserves low bits even when sum exceeds 2^53
+    const elevenBig: WeightedEdge[] = Array.from({ length: 11 }, (_, i) => ({
+      u: 2 * i,
+      v: 2 * i + 1,
+      weight: 1_000_000_000_000_001,
+    }));
+    const resEleven = solveMaxWeightMatching(22, elevenBig, { maxCardinality: true });
+    expect(resEleven.totalWeightBig).toBe(11_000_000_000_000_011n);
   });
 
   test('exports verified exact LP duals (including positive nested blossoms) when includeDuals is true', () => {

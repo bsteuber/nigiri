@@ -84,7 +84,7 @@ interface PairingContext {
   config: TournamentConfig;
   history: TournamentHistory;
   entries: StandingEntry[]; // In pairingSort order
-  groupOf: Int32Array;
+  groupOf: Float64Array;
   placeInGroup: Int32Array;
   groupSizeOf: Int32Array;
   /** Exact sorted member indices in `entries` per score group (safe even if groups are non-contiguous). */
@@ -95,7 +95,7 @@ interface PairingContext {
   countryId: Int32Array;
   lastNameId: Int32Array;
   metSecondary: Uint8Array;
-  handicapCappedRank: Int32Array;
+  handicapCappedRank: Float64Array;
   handicapCorrectionMax: number;
   colorBalance: Int32Array;
   drawnUp: Int32Array;
@@ -109,8 +109,6 @@ interface PairingContext {
   playedAdj: Int32Array[];
   forbiddenAdj: Array<Set<number> | null> | null;
   unwantedAdj: Array<Set<number> | null> | null;
-  forbiddenPairs: Set<string>;
-  unwantedPairs: Set<string>;
   randomSeed: number;
   /** Precomputed FNV-1a components for zero-allocation, bit-identical symmetric `detRandom`. */
   idLexOrder: Int32Array;
@@ -836,6 +834,9 @@ function bucketPairUpperBound(ctx: PairingContext, b1: PricingBucket, b2: Pricin
   if (b1.group !== b2.group) {
     rawUpper += Math.max(0, config.main.drawUpDownWeight);
   } else if (b1.groupSize > 1) {
+    if (Math.abs(config.main.seedingWeight) > SAFE_PRICING_DUAL_LIMIT * COST_DIVISOR) {
+      return Number.POSITIVE_INFINITY;
+    }
     if (!(seedMethod === 'split_and_random' && b1.half !== -1 && b1.half === b2.half)) {
       rawUpper += Math.max(0, Math.round(config.main.seedingWeight));
     }
@@ -847,6 +848,7 @@ function bucketPairUpperBound(ctx: PairingContext, b1: PricingBucket, b2: Pricin
       (config.geo.avoidSameFamily ? Math.max(0, -geoFamilyPenalty) : 0);
   }
 
+  if (!Number.isFinite(rawUpper)) return Number.POSITIVE_INFINITY;
   const safetyPad = Math.max(2, Math.abs(rawUpper) * 1e-13);
   return Math.round((rawUpper + safetyPad) / COST_DIVISOR);
 }
@@ -972,7 +974,7 @@ function priceOmittedEdges(
       if (len2 === 0) continue;
 
       const upperScaled = bucketUpperBounds[bi * numBuckets + bj]!;
-      if (Math.abs(upperScaled) > SAFE_PRICING_DUAL_LIMIT) {
+      if (!Number.isFinite(upperScaled) || Math.abs(upperScaled) > SAFE_PRICING_DUAL_LIMIT) {
         return { status: 'overflow', addedCount: 0, totalViolations: 0 };
       }
       const threshold = 2 * upperScaled;
@@ -1000,7 +1002,7 @@ function priceOmittedEdges(
           if (active.has(u, v) || isForbiddenPair(ctx, u, v)) continue;
 
           const w = computeScaledPairWeight(ctx, u, v);
-          if (Math.abs(w) > SAFE_PRICING_DUAL_LIMIT) {
+          if (!Number.isFinite(w) || Math.abs(w) > SAFE_PRICING_DUAL_LIMIT) {
             return { status: 'overflow', addedCount: 0, totalViolations: 0 };
           }
           const twoW = 2 * w;
@@ -1066,8 +1068,7 @@ function buildPairingContext(
   round: number,
   config: TournamentConfig,
   history: TournamentHistory,
-  forbiddenPairs: Set<string>,
-  unwantedPairs: Set<string>,
+  constraints: ReadonlyArray<PairConstraint>,
   randomSeed?: number,
 ): PairingContext {
   const useSystem1 = round <= config.main.lastRoundForSeedSystem1;
@@ -1086,7 +1087,7 @@ function buildPairingContext(
   );
 
   const n = sorted.length;
-  const groupOf = new Int32Array(n);
+  const groupOf = new Float64Array(n);
   const placeInGroup = new Int32Array(n);
   const groupSizeOf = new Int32Array(n);
   const groupIndices = new Map<number, number[]>();
@@ -1136,7 +1137,7 @@ function buildPairingContext(
   const countryId = new Int32Array(n);
   const lastNameId = new Int32Array(n).fill(-1);
   const metSecondary = new Uint8Array(n);
-  const handicapCappedRank = new Int32Array(n);
+  const handicapCappedRank = new Float64Array(n);
   const colorBalance = new Int32Array(n);
   const drawnUp = new Int32Array(n);
   const drawnDown = new Int32Array(n);
@@ -1225,47 +1226,65 @@ function buildPairingContext(
         )
       : 0;
 
-  // Build integer adjacency lists for prior games and pair constraints (pairKey uses '\0' separator)
-  const playedLists: number[][] = Array.from({ length: n }, () => []);
-  for (const pk of history.playedPairs) {
-    const sep = pk.indexOf('\0');
-    if (sep === -1) continue;
-    const ia = idToIdx.get(pk.slice(0, sep));
-    if (ia === undefined) continue;
-    const ib = idToIdx.get(pk.slice(sep + 1));
-    if (ib === undefined) continue;
-    playedLists[ia]!.push(ib);
-    playedLists[ib]!.push(ia);
-  }
-  const playedAdj = playedLists.map((list) => Int32Array.from(list));
-
-  const buildConstraintAdj = (pairsSet: Set<string>): Array<Set<number> | null> | null => {
-    if (pairsSet.size === 0) return null;
-    const adj: Array<Set<number> | null> = new Array(n).fill(null);
-    let any = false;
-    for (const pk of pairsSet) {
-      const sep = pk.indexOf('\0');
-      if (sep === -1) continue;
-      const ia = idToIdx.get(pk.slice(0, sep));
+  // Build integer adjacency lists directly from prior games and raw pair constraints
+  // (avoiding string-delimiter splitting so arbitrary player IDs, including NULs, are safe).
+  const playedSets: Array<Set<number> | null> = new Array(n).fill(null);
+  for (let r = 1; r <= history.throughRound; r++) {
+    const rGames = history.roundGames.get(r);
+    if (!rGames) continue;
+    for (let k = 0; k < rGames.length; k++) {
+      const g = rGames[k]!;
+      if (g.blackId === null) continue;
+      const ia = idToIdx.get(g.whiteId);
       if (ia === undefined) continue;
-      const ib = idToIdx.get(pk.slice(sep + 1));
-      if (ib === undefined) continue;
-      any = true;
-      let sa = adj[ia];
+      const ib = idToIdx.get(g.blackId);
+      if (ib === undefined || ia === ib) continue;
+      let sa = playedSets[ia];
       if (!sa) {
         sa = new Set<number>();
-        adj[ia] = sa;
+        playedSets[ia] = sa;
       }
       sa.add(ib);
-      let sb = adj[ib];
+      let sb = playedSets[ib];
       if (!sb) {
         sb = new Set<number>();
-        adj[ib] = sb;
+        playedSets[ib] = sb;
       }
       sb.add(ia);
     }
-    return any ? adj : null;
-  };
+  }
+  const emptyPlayed = new Int32Array(0);
+  const playedAdj = playedSets.map((s) => (s === null ? emptyPlayed : Int32Array.from(s)));
+
+  let forbiddenAdj: Array<Set<number> | null> | null = null;
+  let unwantedAdj: Array<Set<number> | null> | null = null;
+  for (let k = 0; k < constraints.length; k++) {
+    const c = constraints[k]!;
+    const ia = idToIdx.get(c.playerA);
+    if (ia === undefined) continue;
+    const ib = idToIdx.get(c.playerB);
+    if (ib === undefined || ia === ib) continue;
+    let target: Array<Set<number> | null>;
+    if (c.kind === 'forbidden') {
+      if (forbiddenAdj === null) forbiddenAdj = new Array(n).fill(null);
+      target = forbiddenAdj;
+    } else {
+      if (unwantedAdj === null) unwantedAdj = new Array(n).fill(null);
+      target = unwantedAdj;
+    }
+    let sa = target[ia];
+    if (!sa) {
+      sa = new Set<number>();
+      target[ia] = sa;
+    }
+    sa.add(ib);
+    let sb = target[ib];
+    if (!sb) {
+      sb = new Set<number>();
+      target[ib] = sb;
+    }
+    sb.add(ia);
+  }
 
   const seedMethod =
     round <= config.main.lastRoundForSeedSystem1
@@ -1342,10 +1361,8 @@ function buildPairingContext(
     geoFamilyPenalty,
     seedMethod,
     playedAdj,
-    forbiddenAdj: buildConstraintAdj(forbiddenPairs),
-    unwantedAdj: buildConstraintAdj(unwantedPairs),
-    forbiddenPairs,
-    unwantedPairs,
+    forbiddenAdj,
+    unwantedAdj,
     randomSeed: resolvedSeed,
     idLexOrder,
     idPrefixHash,
@@ -1473,7 +1490,7 @@ function solveContextMatching(
     };
   }
 
-  if (allowForbiddenFallback && ctx.forbiddenPairs.size > 0) {
+  if (allowForbiddenFallback && ctx.forbiddenAdj !== null) {
     edges = buildCompleteEdges(ctx, true);
     edgesConsidered = edges.length;
     const fStart = performance.now();
@@ -1679,9 +1696,10 @@ export function pairRound(
     );
   }
 
+  const rawConstraints = options.constraints ?? [];
   const forbiddenPairs = new Set<string>();
   const unwantedPairs = new Set<string>();
-  for (const c of options.constraints ?? []) {
+  for (const c of rawConstraints) {
     const pk = pairKey(c.playerA, c.playerB);
     if (c.kind === 'forbidden') forbiddenPairs.add(pk);
     else unwantedPairs.add(pk);
@@ -1713,8 +1731,7 @@ export function pairRound(
           round,
           config,
           history,
-          forbiddenPairs,
-          unwantedPairs,
+          rawConstraints,
           options.randomSeed,
         );
         const candAttempt = solveContextMatching(candCtx, options.forceExactDense ?? false, false);
@@ -1739,8 +1756,7 @@ export function pairRound(
           round,
           config,
           history,
-          forbiddenPairs,
-          unwantedPairs,
+          rawConstraints,
           options.randomSeed,
         );
         attempt = solveContextMatching(ctx, options.forceExactDense ?? false, true);
@@ -1753,8 +1769,7 @@ export function pairRound(
         round,
         config,
         history,
-        forbiddenPairs,
-        unwantedPairs,
+        rawConstraints,
         options.randomSeed,
       );
       attempt = solveContextMatching(ctx, options.forceExactDense ?? false, true);
@@ -1765,8 +1780,7 @@ export function pairRound(
       round,
       config,
       history,
-      forbiddenPairs,
-      unwantedPairs,
+      rawConstraints,
       options.randomSeed,
     );
     attempt = solveContextMatching(ctx, options.forceExactDense ?? false, true);
