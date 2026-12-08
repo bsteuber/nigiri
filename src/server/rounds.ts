@@ -289,9 +289,16 @@ export function generateDraftRound(
       );
     }
 
-    if (shouldFreezeAutoBar) {
+    if (shouldFreezeAutoBar && freshTournament.config.system === 'macmahon') {
+      const frozenConfig = {
+        ...freshTournament.config,
+        macmahon: {
+          ...freshTournament.config.macmahon,
+          mmBar: pairingConfig.macmahon.mmBar,
+        },
+      };
       db.query('UPDATE tournaments SET config_json = ?, updated_at = ? WHERE id = ?').run(
-        JSON.stringify(pairingConfig),
+        JSON.stringify(frozenConfig),
         now,
         tournament.id,
       );

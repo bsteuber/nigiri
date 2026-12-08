@@ -288,10 +288,13 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
     state.update((s) => ({ ...s, online: onlineNow }));
 
     const existing = await idbGetMutations(slug).catch(() => [] as OfflineMutation[]);
+    if (isPaused) {
+      return { synced: false, queued: false };
+    }
     if (!onlineNow || existing.length > 0 || flushing) {
       await idbEnqueueCoalesced(mutation);
       await refreshCount();
-      if (onlineNow) {
+      if (onlineNow && !isPaused) {
         void flush();
       }
       return { synced: false, queued: true };
@@ -500,7 +503,9 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
    * Uses the latest in-memory conflict (falling back to IndexedDB), clears on success only if no newer revision arrived while in flight.
    */
   async function resolveConflictForceLocal(conflictId: string): Promise<void> {
-    if (inFlightForceConflicts.has(conflictId) || deletedConflictIds.has(conflictId)) return;
+    if (isPaused || inFlightForceConflicts.has(conflictId) || deletedConflictIds.has(conflictId)) {
+      return;
+    }
     inFlightForceConflicts.add(conflictId);
 
     try {
@@ -509,7 +514,14 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
         const stored = await idbGetConflicts(slug).catch(() => [] as SyncConflict[]);
         conflict = stored.find((c) => c.id === conflictId);
       }
-      if (!conflict || !conflict.retryableForce || deletedConflictIds.has(conflictId)) return;
+      if (
+        isPaused ||
+        !conflict ||
+        !conflict.retryableForce ||
+        deletedConflictIds.has(conflictId)
+      ) {
+        return;
+      }
 
       const sentRevision = conflict.mutation.editRevision ?? 1;
       const latestVersion =
