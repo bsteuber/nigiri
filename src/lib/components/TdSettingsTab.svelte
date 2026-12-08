@@ -18,13 +18,19 @@
 
   const slug = $derived(tdState.tournament.slug);
   const roundsStarted = $derived(tdState.rounds.length > 0);
+  const storedSystem = $derived(tdState.tournament.config.system);
   const isLegacySwiss = $derived(
-    tdState.tournament.config.system === 'swiss' &&
+    storedSystem === 'swiss' &&
       tdState.tournament.config.main.seedSystem2 !== 'split_and_fold',
+  );
+  const storedPresetMatchesSystem = $derived(
+    (tdState.tournament.preset === 'swiss') === (storedSystem === 'swiss'),
   );
 
   let preset = $state<PresetId>('egf-macmahon');
-  const presetPending = $derived(preset !== tdState.tournament.preset);
+  const presetPending = $derived(
+    preset !== tdState.tournament.preset || !storedPresetMatchesSystem,
+  );
   let name = $state('');
   let location = $state('');
   let country = $state('DE');

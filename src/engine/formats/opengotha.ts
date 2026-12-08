@@ -323,6 +323,34 @@ export interface OpenGothaImportResult {
   warnings: string[];
 }
 
+function parseOgSeedMethod(raw: string | undefined): TournamentConfig['main']['seedSystem1'] | null {
+  switch ((raw ?? '').trim().toUpperCase()) {
+    case 'SPLITANDSLIP':
+      return 'split_and_slip';
+    case 'SPLITANDFOLD':
+      return 'split_and_fold';
+    case 'SPLITANDRANDOM':
+      return 'split_and_random';
+    default:
+      return null;
+  }
+}
+
+function parseOgDuddMode(raw: string | undefined): TournamentConfig['main']['drawUpDownUpperMode'] | null {
+  switch ((raw ?? '').trim().toUpperCase()) {
+    case 'TOP':
+      return 'top';
+    case 'MID':
+    case 'MIDDLE':
+      return 'middle';
+    case 'BOT':
+    case 'BOTTOM':
+      return 'bottom';
+    default:
+      return null;
+  }
+}
+
 /**
  * Import an OpenGotha / Pairgoth `.xml` tournament file into Nigiri's data structures.
  */
@@ -334,6 +362,8 @@ export function importOpenGothaXml(xml: string): OpenGothaImportResult {
   const hd = hdMatch ? parseAttributes(hdMatch[1]!) : {};
   const dpMatch = xml.match(/<DPParameterSet\s+([^>]*?)\/?>/);
   const dp = dpMatch ? parseAttributes(dpMatch[1]!) : {};
+  const pairingMatch = xml.match(/<PairingParameterSet\s+([^>]*?)\/?>/);
+  const pai = pairingMatch ? parseAttributes(pairingMatch[1]!) : {};
 
   // Parse individual PlacementCriteria (scoped to <PlacementParameterSet>, excluding team criteria)
   const parsedCriteria: Array<{ num: number; crit: Criterion }> = [];
@@ -423,6 +453,39 @@ export function importOpenGothaXml(xml: string): OpenGothaImportResult {
     config.main.roundDownScore = general.genRoundDownNBWMMS === 'true';
   }
 
+  // Restore pairing parameters when present (so legacy Swiss backups don't silently flip to German Swiss)
+  const seedSys1 = parseOgSeedMethod(pai.paiMaSeedSystem1);
+  if (seedSys1) config.main.seedSystem1 = seedSys1;
+  const seedSys2 = parseOgSeedMethod(pai.paiMaSeedSystem2);
+  if (seedSys2) config.main.seedSystem2 = seedSys2;
+  if (pai.paiMaLastRoundForSeedSystem1 !== undefined) {
+    const lr = Number.parseInt(pai.paiMaLastRoundForSeedSystem1, 10);
+    if (Number.isFinite(lr) && lr >= 0) config.main.lastRoundForSeedSystem1 = lr;
+  }
+  const addCrit1 = pai.paiMaAdditionalPlacementCritSystem1
+    ? parseOgCriterion(pai.paiMaAdditionalPlacementCritSystem1)
+    : null;
+  if (addCrit1) config.main.additionalPlacementCritSystem1 = addCrit1;
+  const addCrit2 = pai.paiMaAdditionalPlacementCritSystem2
+    ? parseOgCriterion(pai.paiMaAdditionalPlacementCritSystem2)
+    : null;
+  if (addCrit2) config.main.additionalPlacementCritSystem2 = addCrit2;
+  const duddUpper = parseOgDuddMode(pai.paiMaDUDDUpperMode);
+  if (duddUpper) config.main.drawUpDownUpperMode = duddUpper;
+  const duddLower = parseOgDuddMode(pai.paiMaDUDDLowerMode);
+  if (duddLower) config.main.drawUpDownLowerMode = duddLower;
+  if (
+    isSwiss &&
+    pairingMatch &&
+    (config.main.seedSystem2 !== 'split_and_fold' ||
+      config.main.drawUpDownUpperMode !== 'top' ||
+      config.main.drawUpDownLowerMode !== 'bottom')
+  ) {
+    config.main.drawUpDownUpperModeSystem1 = undefined;
+    config.main.drawUpDownLowerModeSystem1 = undefined;
+    config.main.seedSystem1ByMainScoreOnly = false;
+  }
+
   const barStr = general.genMMBar ?? dp.genMMBar;
   const floorStr = general.genMMFloor ?? dp.genMMFloor;
   if (!isSwiss) {
@@ -490,14 +553,18 @@ export function importOpenGothaXml(xml: string): OpenGothaImportResult {
       }
     }
     const smms = Number.parseInt(a.smmsCorrection ?? '0', 10) || 0;
-    const parsedPrev =
-      a.previousOrder && /^\d+$/.test(a.previousOrder.trim())
-        ? Number.parseInt(a.previousOrder.trim(), 10)
-        : Number.NaN;
-    const previousOrder =
-      Number.isSafeInteger(parsedPrev) && parsedPrev >= 1 && parsedPrev <= 999_999
-        ? parsedPrev
-        : undefined;
+    let previousOrder: number | undefined;
+    if (a.previousOrder !== undefined && a.previousOrder.trim() !== '') {
+      const trimmedPrev = a.previousOrder.trim();
+      const parsedPrev = /^\d+$/.test(trimmedPrev) ? Number.parseInt(trimmedPrev, 10) : Number.NaN;
+      if (Number.isSafeInteger(parsedPrev) && parsedPrev >= 1 && parsedPrev <= 999_999) {
+        previousOrder = parsedPrev;
+      } else {
+        warnings.push(
+          `Ignored invalid previousOrder "${a.previousOrder}" for player ${a.name ?? ''} ${a.firstName ?? ''}`,
+        );
+      }
+    }
     const player: Player = {
       id: `p${pIdx++}`,
       lastName: a.name ?? '',

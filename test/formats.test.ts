@@ -214,14 +214,45 @@ describe('OpenGotha XML roundtrip', () => {
     expect(played.handicap).toBe(4);
     expect(played.result).toBe('black');
 
-    // Swiss export must re-import as Swiss and preserve player previousOrder seeds
+    // Swiss export must re-import as Swiss and preserve player previousOrder seeds + German Swiss pairing settings
     const swissCfg = createTournamentConfig('swiss', { name: 'Swiss Test', totalRounds: 4 });
     const seededSwissPlayers = players.slice(0, 2).map((p, i) => ({ ...p, previousOrder: i + 1 }));
     const swissXml = exportOpenGothaXml(seededSwissPlayers, games.slice(0, 1), swissCfg);
     const swissImp = importOpenGothaXml(swissXml);
     expect(swissImp.config.system).toBe('swiss');
+    expect(swissImp.config.main.seedSystem2).toBe('split_and_fold');
+    expect(swissImp.config.main.drawUpDownUpperMode).toBe('top');
+    expect(swissImp.config.main.drawUpDownLowerMode).toBe('bottom');
     expect(swissImp.players[0]!.previousOrder).toBe(1);
     expect(swissImp.players[1]!.previousOrder).toBe(2);
+
+    // Legacy Swiss XML backup (SPLITANDSLIP + MID/MID + RATING) must preserve legacy rules, not flip to German Swiss
+    const legacySwissParamsXml = `
+      <Tournament>
+        <Players>
+          <Player name="One" firstName="A" rank="1D" club="Berl" country="DE" registeringStatus="FIN" previousOrder="0"/>
+        </Players>
+        <Games/>
+        <TournamentParameterSet>
+          <GeneralParameterSet name="Legacy Swiss Backup" numberOfRounds="4" pairingType="SWISS"/>
+          <PlacementParameterSet>
+            <PlacementCriteria>
+              <PlacementCriterion name="NBW" number="1"/>
+              <PlacementCriterion name="SOSW" number="2"/>
+            </PlacementCriteria>
+          </PlacementParameterSet>
+          <PairingParameterSet paiMaSeedSystem1="SPLITANDSLIP" paiMaSeedSystem2="SPLITANDSLIP" paiMaDUDDUpperMode="MID" paiMaDUDDLowerMode="MID" paiMaAdditionalPlacementCritSystem1="RATING" paiMaAdditionalPlacementCritSystem2="RATING"/>
+        </TournamentParameterSet>
+      </Tournament>
+    `;
+    const legacyBackup = importOpenGothaXml(legacySwissParamsXml);
+    expect(legacyBackup.config.system).toBe('swiss');
+    expect(legacyBackup.config.main.seedSystem2).toBe('split_and_slip');
+    expect(legacyBackup.config.main.drawUpDownUpperMode).toBe('middle');
+    expect(legacyBackup.config.main.drawUpDownLowerMode).toBe('middle');
+    expect(legacyBackup.config.main.additionalPlacementCritSystem1).toBe('RATING');
+    expect(legacyBackup.config.main.seedSystem1ByMainScoreOnly).toBe(false);
+    expect(legacyBackup.warnings.some((w) => w.includes('previousOrder'))).toBe(true);
 
     // Swiss XML without pairingType and with whitespace inside <PlacementParameterSet >
     const swissNoTypeXml = `

@@ -1385,14 +1385,22 @@ export function importXmlIntoTournament(
       }
     }
 
+    const nextPreset: PresetId = options.importConfig
+      ? nextConfig.system === 'swiss'
+        ? 'swiss'
+        : nextConfig.placementCriteria[0] === 'SCOREX'
+          ? 'classic-macmahon'
+          : 'egf-macmahon'
+      : tournament.preset;
+
     if (anyPublicChange) {
       db.query(
-        `UPDATE tournaments SET config_json = ?, published_round = ?, public_updated_at = ?, updated_at = ? WHERE id = ?`,
-      ).run(JSON.stringify(nextConfig), publishedRound, now, now, tournament.id);
+        `UPDATE tournaments SET preset = ?, config_json = ?, published_round = ?, public_updated_at = ?, updated_at = ? WHERE id = ?`,
+      ).run(nextPreset, JSON.stringify(nextConfig), publishedRound, now, now, tournament.id);
     } else {
       db.query(
-        `UPDATE tournaments SET config_json = ?, published_round = ?, updated_at = ? WHERE id = ?`,
-      ).run(JSON.stringify(nextConfig), publishedRound, now, tournament.id);
+        `UPDATE tournaments SET preset = ?, config_json = ?, published_round = ?, updated_at = ? WHERE id = ?`,
+      ).run(nextPreset, JSON.stringify(nextConfig), publishedRound, now, tournament.id);
     }
 
     logAudit(db, tournament.id, user.id, 'xml_imported', {

@@ -394,6 +394,8 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
           expect(restoredPlayers.find((p) => p.lastName === 'Becker')?.previousOrder).toBe(2);
           expect(restoredPlayers.find((p) => p.lastName === 'Krause')?.previousOrder).toBe(1);
           expect(restoredPlayers.find((p) => p.lastName === 'Weber')?.previousOrder).toBeUndefined();
+          // Importing MacMahon XML config into a Swiss tournament must also align its stored preset
+          expect(getTournamentById(db, t2.id)!.preset).toBe('classic-macmahon');
           const t2AfterPub = getPublicTournamentState(db, 'backup-restore')!;
           expect(t2AfterPub.rounds.length).toBe(0);
           expect(t2AfterPub.players.length).toBe(0);

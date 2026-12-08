@@ -324,8 +324,9 @@
   async function saveEdit(player: StoredPlayer) {
     feedback = null;
     try {
-      const includeSeed = usesPrevOrder || player.previousOrder !== undefined;
-      const parsedSeed = includeSeed ? parseSeedField(editSeed) : undefined;
+      const initialSeedStr = player.previousOrder !== undefined ? String(player.previousOrder) : '';
+      const seedChanged = editSeed.trim() !== initialSeedStr;
+      const parsedSeed = seedChanged ? parseSeedField(editSeed) : undefined;
       await apiJson(
         `/api/tournaments/${encodeURIComponent(slug)}/players/${encodeURIComponent(player.id)}`,
         {
@@ -340,7 +341,7 @@
             egdPin: editPin.trim() || null,
             mmAdjust: Number(editMmAdjust),
             supergroup: editSupergroup,
-            ...(includeSeed ? { previousOrder: parsedSeed } : {}),
+            ...(seedChanged ? { previousOrder: parsedSeed } : {}),
             expectedVersion: player.version,
           }),
         },

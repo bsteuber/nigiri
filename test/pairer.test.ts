@@ -252,6 +252,39 @@ describe('pairRound (MacMahon & Swiss)', () => {
     expect(
       sparseFloatIds.includes('p1') || sparseFloatIds.includes('p158'),
     ).toBe(true);
+
+    // Exhaustive block on the first 20 float candidates on BOTH sides across ALL opposite-group players:
+    // sparse must still advance past the blocked 20 to pair p21 with p138 (matching dense).
+    const fullBlockConstraints: PairConstraint[] = [];
+    for (let u = 0; u < 20; u++) {
+      for (let l = 79; l < 158; l++) {
+        fullBlockConstraints.push({
+          playerA: players158[u]!.id,
+          playerB: players158[l]!.id,
+          kind: 'forbidden',
+        });
+      }
+    }
+    for (let l = 138; l < 158; l++) {
+      for (let u = 20; u < 79; u++) {
+        fullBlockConstraints.push({
+          playerA: players158[u]!.id,
+          playerB: players158[l]!.id,
+          kind: 'forbidden',
+        });
+      }
+    }
+    const sparseBlocked = pairRound(players158, prior158, config, 3, {
+      constraints: fullBlockConstraints,
+    });
+    const denseBlocked = pairRound(players158, prior158, config, 3, {
+      constraints: fullBlockConstraints,
+      forceExactDense: true,
+    });
+    const sparseBlockedCross = findCross(sparseBlocked.games);
+    const denseBlockedCross = findCross(denseBlocked.games);
+    expect([denseBlockedCross.whiteId, denseBlockedCross.blackId!].sort()).toEqual(['p138', 'p21']);
+    expect([sparseBlockedCross.whiteId, sparseBlockedCross.blackId!].sort()).toEqual(['p138', 'p21']);
   });
 
   test('assigns bye to lowest eligible player without repeating byes, and honors manual bye', () => {

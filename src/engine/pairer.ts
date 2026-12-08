@@ -592,8 +592,8 @@ function buildSparseCandidateEdges(
   };
   const targetCount = Math.max(4, seedWindow);
   const connectPreferred = (primary: number[], secondary: number[]) => {
-    const primaryLimit = Math.min(primary.length, targetCount);
-    for (let pIdx = 0; pIdx < primaryLimit; pIdx++) {
+    let primariesWithClean = 0;
+    for (let pIdx = 0; pIdx < primary.length && primariesWithClean < targetCount; pIdx++) {
       const a = primary[pIdx]!;
       const idA = ctx.entries[a]!.player.id;
       let cleanAdded = 0;
@@ -606,6 +606,7 @@ function buildSparseCandidateEdges(
           cleanAdded++;
         }
       }
+      if (cleanAdded > 0) primariesWithClean++;
     }
   };
   for (let k = 0; k + 1 < sortedGroups.length; k++) {
