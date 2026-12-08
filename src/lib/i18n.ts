@@ -310,8 +310,8 @@ const DICT = {
     en: 'These players already received a bye in an earlier round.',
   },
   incompletePriorBody: {
-    de: 'Offene Partien zählen für die Auslosung als 0 Punkte. Trage sie zuerst ein, werte sie kampflos oder lose trotzdem aus und trage sie später nach.',
-    en: 'Open games count as 0 points for pairing. Enter them first, mark them as forfeits, or pair anyway and record them later.',
+    de: 'Offene Partien zählen als 0 Punkte, wenn du trotzdem auslost. Du kannst die Ergebnisse später noch nachtragen.',
+    en: 'Open games count as 0 points if you pair anyway. You can still enter the results later.',
   },
   goToRound: { de: 'Zu Runde', en: 'Go to Round' },
   pairRoundAnyway: { de: 'Trotzdem auslosen', en: 'Pair anyway' },
