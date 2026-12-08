@@ -5,6 +5,7 @@ import { exportOpenGothaXml } from '../src/engine/formats/opengotha.ts';
 import { createInvite, redeemInviteNewUser } from '../src/server/auth.ts';
 import { getMeta, migrateDatabase, openDatabase } from '../src/server/db.ts';
 import { replaceEgdPlayers } from '../src/server/egd.ts';
+import { findIncompletePublishedRounds } from '../src/lib/warnings.ts';
 import { getPublicTournamentState } from '../src/server/public.ts';
 import {
   generateDraftRound,
@@ -321,8 +322,11 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
 
         // 7. Round 2 draft hidden while Round 1 remains live; Undo removes draft & preserves full audit snapshot
         const pubUpdatedBeforeR2 = getPublicTournamentState(db, 'pincer-3')!.updatedAt;
+        const openBeforeR2 = findIncompletePublishedRounds(listRoundsWithGames(db, tournament.id), 2);
         const draft2 = generateDraftRound(db, getTournamentById(db, tournament.id)!, td, {
+          expectedRoundNumber: 2,
           allowIncompletePriorRounds: true,
+          confirmedIncompleteRounds: openBeforeR2,
         });
         expect(draft2.roundNumber).toBe(2);
         expect(draft2.status).toBe('draft');

@@ -230,8 +230,9 @@ export function generateDraftRound(
   if (
     incompletePriorRounds.length > 0 &&
     (!options.allowIncompletePriorRounds ||
-      (options.confirmedIncompleteRounds !== undefined &&
-        isIncompleteConfirmationStale(incompletePriorRounds, options.confirmedIncompleteRounds)))
+      options.expectedRoundNumber !== nextRound ||
+      options.confirmedIncompleteRounds === undefined ||
+      isIncompleteConfirmationStale(incompletePriorRounds, options.confirmedIncompleteRounds))
   ) {
     const summary = incompletePriorRounds
       .map((r) => `Round ${r.roundNumber} (${r.openCount})`)
@@ -305,11 +306,12 @@ export function generateDraftRound(
     if (
       freshIncompletePriorRounds.length > 0 &&
       (!options.allowIncompletePriorRounds ||
-        (options.confirmedIncompleteRounds !== undefined &&
-          isIncompleteConfirmationStale(
-            freshIncompletePriorRounds,
-            options.confirmedIncompleteRounds,
-          )))
+        options.expectedRoundNumber !== freshNextRound ||
+        options.confirmedIncompleteRounds === undefined ||
+        isIncompleteConfirmationStale(
+          freshIncompletePriorRounds,
+          options.confirmedIncompleteRounds,
+        ))
     ) {
       const summary = freshIncompletePriorRounds
         .map((r) => `Round ${r.roundNumber} (${r.openCount})`)

@@ -764,16 +764,57 @@ describe('Live production SvelteKit/Bun HTTP server', () => {
     expect(blockedR3Res.status).toBe(409);
     const blockedR3Body = (await blockedR3Res.json()) as {
       error: string;
-      incompleteRounds?: Array<{ roundNumber: number; openCount: number }>;
+      incompleteRounds?: Array<{ roundNumber: number; openCount: number; tables?: number[] }>;
     };
     expect(blockedR3Body.error).toBe('incomplete_prior_rounds');
     expect(blockedR3Body.incompleteRounds?.[0]?.roundNumber).toBe(2);
 
-    // Draft round 3 with explicit confirmation succeeds and must not leak on public print route
-    const genR3Res = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {
+    // Unbound override (missing expectedRoundNumber / confirmedIncompleteRounds) must also return 409
+    const unboundR3Res = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({ allowIncompletePriorRounds: true }),
+    });
+    expect(unboundR3Res.status).toBe(409);
+    expect(((await unboundR3Res.json()) as { error: string }).error).toBe('incomplete_prior_rounds');
+
+    // Stale expectedRoundNumber must return 409 round_conflict rather than advancing to Round 3
+    const staleRoundRes = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        expectedRoundNumber: 2,
+        allowIncompletePriorRounds: true,
+        confirmedIncompleteRounds: blockedR3Body.incompleteRounds,
+      }),
+    });
+    expect(staleRoundRes.status).toBe(409);
+    expect(((await staleRoundRes.json()) as { error: string }).error).toBe('round_conflict');
+
+    // Stale confirmedIncompleteRounds (fewer open results than current) must return 409 incomplete_prior_rounds
+    const staleBoardsRes = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        expectedRoundNumber: 3,
+        allowIncompletePriorRounds: true,
+        confirmedIncompleteRounds: [{ roundNumber: 2, openCount: 1, tables: [1] }],
+      }),
+    });
+    expect(staleBoardsRes.status).toBe(409);
+    expect(((await staleBoardsRes.json()) as { error: string }).error).toBe(
+      'incomplete_prior_rounds',
+    );
+
+    // Draft round 3 with bound confirmation succeeds and must not leak on public print route
+    const genR3Res = await fetch(`${baseUrl}/api/tournaments/live-http-cup/rounds`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        expectedRoundNumber: 3,
+        allowIncompletePriorRounds: true,
+        confirmedIncompleteRounds: blockedR3Body.incompleteRounds,
+      }),
     });
     expect(genR3Res.status).toBe(201);
     const genR3Body = (await genR3Res.json()) as {
