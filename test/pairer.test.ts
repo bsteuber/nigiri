@@ -630,4 +630,35 @@ describe('pairRound (MacMahon & Swiss)', () => {
     expect(manualWarnings.some((w) => w.code === 'FORBIDDEN_BROKEN' && w.table === 2)).toBe(true);
     expect(manualWarnings.some((w) => w.code === 'DOUBLE_BYE' && w.playerIds[0] === 'p5')).toBe(true);
   });
+
+  test('never emits score-gap warnings for sparse MacMahon ranks and flags incomplete prior rounds', () => {
+    const config = createTournamentConfig('classic-macmahon', { totalRounds: 3 });
+    config.macmahon.autoBar = false;
+    config.macmahon.mmBar = 0; // 1d
+    config.macmahon.mmFloor = -30; // 30k
+
+    // Deliberately wide 10-stone rank gaps below the bar
+    const players = buildRoster(['1d', '10k', '20k', '30k']);
+
+    const r1 = pairRound(players, [], config, 1);
+    expect(r1.warnings).toHaveLength(0);
+
+    // Pair Round 2 while Round 1 Board 2 still has result === 'unknown'
+    const r1WithUnknown: Game[] = r1.games.map((g) => ({
+      ...g,
+      result: g.table === 1 ? 'white' : 'unknown',
+    }));
+    const r2Incomplete = pairRound(players, r1WithUnknown, config, 2);
+    const incompleteWarning = r2Incomplete.warnings.find((w) => w.code === 'INCOMPLETE_PRIOR_ROUND');
+    expect(incompleteWarning).toBeDefined();
+    expect(incompleteWarning!.incompleteRounds).toEqual([
+      { roundNumber: 1, openCount: 1, tables: [2] },
+    ]);
+
+    // Once Round 1 is fully recorded, no INCOMPLETE_PRIOR_ROUND warning is emitted
+    const r1Complete: Game[] = r1.games.map((g) => ({ ...g, result: 'white' }));
+    const r2Complete = pairRound(players, r1Complete, config, 2);
+    expect(r2Complete.warnings.filter((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toHaveLength(0);
+    expect(r2Complete.warnings).toHaveLength(0);
+  });
 });

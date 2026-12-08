@@ -286,12 +286,35 @@ const DICT = {
   warnings: { de: 'Hinweise', en: 'Warnings' },
   pairingWarningSingle: { de: 'Paarungshinweis', en: 'Pairing warning' },
   pairingWarningsTitle: { de: 'Paarungshinweise', en: 'Pairing warnings' },
+  criticalWarningsTitle: { de: 'Kritische Paarungshinweise', en: 'Critical pairing warnings' },
   rematchWarningTitle: { de: 'Wiederholungspaarung', en: 'Rematch warning' },
   rematchWarningsTitle: { de: 'Wiederholungspaarungen', en: 'Rematch warnings' },
   rematchWarningSubtitle: {
     de: 'Diese Spieler haben bereits in einer früheren Runde gegeneinander gespielt.',
     en: 'These players have already played each other in an earlier round.',
   },
+  forbiddenWarningTitle: { de: 'Verbotene Paarung', en: 'Forbidden pairing' },
+  forbiddenWarningsTitle: { de: 'Verbotene Paarungen', en: 'Forbidden pairings' },
+  forbiddenWarningSubtitle: {
+    de: 'Diese Spieler sind als verbotene Paarung markiert.',
+    en: 'These players are marked as a forbidden pair.',
+  },
+  doubleByeWarningTitle: { de: 'Mehrfaches Freilos', en: 'Repeat bye' },
+  doubleByeWarningsTitle: { de: 'Mehrfache Freilose', en: 'Repeat byes' },
+  doubleByeWarningSubtitleSingle: {
+    de: 'Dieser Spieler hatte bereits ein Freilos in einer früheren Runde.',
+    en: 'This player already received a bye in an earlier round.',
+  },
+  doubleByeWarningSubtitlePlural: {
+    de: 'Diese Spieler hatten bereits ein Freilos in einer früheren Runde.',
+    en: 'These players already received a bye in an earlier round.',
+  },
+  incompletePriorBody: {
+    de: 'Offene Partien zählen für die Auslosung als 0 Punkte. Trage sie zuerst ein, werte sie kampflos oder lose trotzdem aus und trage sie später nach.',
+    en: 'Open games count as 0 points for pairing. Enter them first, mark them as forfeits, or pair anyway and record them later.',
+  },
+  goToRound: { de: 'Zu Runde', en: 'Go to Round' },
+  pairRoundAnyway: { de: 'Trotzdem auslosen', en: 'Pair anyway' },
   noRoundsYet: {
     de: 'Noch keine Runde ausgelost. Bestätige Spieler im Check-in und starte Runde 1.',
     en: 'No rounds paired yet. Confirm players in Check-in and generate Round 1.',

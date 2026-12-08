@@ -755,4 +755,139 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
       db.close();
     }
   });
+
+  test('incomplete-prior-round warning persists across draft swaps, clears on re-pair, and yellow warnings drop on publish while red warnings stay', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const inv = createInvite(db, { kind: 'signup' });
+      const { user: td } = await redeemInviteNewUser(db, inv.token, {
+        email: 'td-incomplete@example.org',
+        name: 'TD Incomplete',
+        password: 'incomplete-password-123',
+      });
+      const tournament = createTournament(db, td, {
+        name: 'Incomplete Flow Open',
+        slug: 'incomplete-flow-open',
+        preset: 'classic-macmahon',
+        totalRounds: 3,
+      });
+
+      for (const [lastName, firstName, rank] of [
+        ['One', 'A', 0],
+        ['Two', 'B', 0],
+        ['Three', 'C', 0],
+        ['Four', 'D', 0],
+        ['Five', 'E', 0],
+      ] as const) {
+        addPlayer(db, tournament, td, { firstName, lastName, rank, status: 'final' });
+      }
+
+      // Generate & publish Round 1, leaving Board 1 unrecorded ('unknown')
+      const r1Draft = generateDraftRound(db, tournament, td);
+      const r1 = publishRound(db, tournament, 1, td, {
+        expectedDrawId: r1Draft.drawId,
+        expectedVersion: r1Draft.version,
+      });
+      const r1NonBye = r1.games.filter((g) => g.blackId !== null);
+      const r1OpenBoard = r1NonBye.find((g) => g.table === 1)!;
+      const r1ByePlayerId = r1.games.find((g) => g.blackId === null)!.whiteId;
+      for (const g of r1NonBye) {
+        if (g.id === r1OpenBoard.id) continue;
+        updateGame(db, tournament, g.id, td, { result: 'white', expectedVersion: g.version });
+      }
+
+      // Generate Round 2 while Round 1 Board 1 is still open -> INCOMPLETE_PRIOR_ROUND warning appears
+      const r2Draft = generateDraftRound(db, tournament, td);
+      const incompleteWarn = r2Draft.warnings.find((w) => w.code === 'INCOMPLETE_PRIOR_ROUND');
+      expect(incompleteWarn).toBeDefined();
+      expect(incompleteWarn!.incompleteRounds).toEqual([
+        { roundNumber: 1, openCount: 1, tables: [1] },
+      ]);
+
+      // Enter the missing Round 1 result, then flip colors on a Round 2 draft board:
+      // the snapshot INCOMPLETE_PRIOR_ROUND warning must stay until the draft is re-paired.
+      updateGame(db, tournament, r1OpenBoard.id, td, {
+        result: 'black',
+        expectedVersion: r1OpenBoard.version,
+      });
+      const r2FirstBoard = r2Draft.games.find((g) => g.blackId !== null)!;
+      const afterColorFlip = swapDraftPlayers(db, tournament, 2, td, {
+        gameAId: r2FirstBoard.id,
+        seatA: 'white',
+        gameBId: r2FirstBoard.id,
+        seatB: 'black',
+        expectedDrawId: r2Draft.drawId,
+        expectedVersion: r2Draft.version,
+      });
+      expect(afterColorFlip.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(true);
+
+      // Re-pairing Round 2 now sees all Round 1 results recorded and clears the warning
+      const afterRepair = repairUnlockedGames(db, tournament, 2, td);
+      expect(afterRepair.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(false);
+
+      // Re-open Round 1 Board 1, re-pair to recreate INCOMPLETE_PRIOR_ROUND, then force
+      // DOUBLE_BYE + FORBIDDEN_BROKEN + UNWANTED_PAIRED on the draft
+      const latestR1Open = listRoundsWithGames(db, tournament.id)
+        .find((r) => r.roundNumber === 1)!
+        .games.find((g) => g.id === r1OpenBoard.id)!;
+      updateGame(db, tournament, latestR1Open.id, td, {
+        result: 'unknown',
+        expectedVersion: latestR1Open.version,
+      });
+      let prePublish = repairUnlockedGames(db, tournament, 2, td);
+      expect(prePublish.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(true);
+
+      // First ensure DOUBLE_BYE is present by swapping Round 1's bye player into Round 2's bye seat
+      const r2Bye = prePublish.games.find((g) => g.blackId === null)!;
+      if (r2Bye.whiteId !== r1ByePlayerId) {
+        const byePlayerGame = prePublish.games.find(
+          (g) => g.whiteId === r1ByePlayerId || g.blackId === r1ByePlayerId,
+        )!;
+        const byePlayerSeat: 'white' | 'black' =
+          byePlayerGame.whiteId === r1ByePlayerId ? 'white' : 'black';
+        prePublish = swapDraftPlayers(db, tournament, 2, td, {
+          gameAId: r2Bye.id,
+          seatA: 'white',
+          gameBId: byePlayerGame.id,
+          seatB: byePlayerSeat,
+          expectedDrawId: prePublish.drawId,
+          expectedVersion: prePublish.version,
+        });
+      }
+
+      // Now add unwanted on board 1 and forbidden on board 2 of the resulting draft, then color-flip
+      // board 1 to re-evaluate board warnings while preserving INCOMPLETE_PRIOR_ROUND
+      const r2Boards = prePublish.games.filter((g) => g.blackId !== null);
+      const boardA = r2Boards[0]!;
+      const boardB = r2Boards[1]!;
+      addPairConstraint(db, tournament, td, boardA.whiteId, boardA.blackId!, 'unwanted');
+      addPairConstraint(db, tournament, td, boardB.whiteId, boardB.blackId!, 'forbidden');
+
+      prePublish = swapDraftPlayers(db, tournament, 2, td, {
+        gameAId: boardA.id,
+        seatA: 'white',
+        gameBId: boardA.id,
+        seatB: 'black',
+        expectedDrawId: prePublish.drawId,
+        expectedVersion: prePublish.version,
+      });
+      expect(prePublish.warnings.some((w) => w.code === 'UNWANTED_PAIRED')).toBe(true);
+      expect(prePublish.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(true);
+      expect(prePublish.warnings.some((w) => w.code === 'FORBIDDEN_BROKEN')).toBe(true);
+      expect(prePublish.warnings.some((w) => w.code === 'DOUBLE_BYE')).toBe(true);
+
+      // Publish Round 2: yellow warnings (UNWANTED_PAIRED, INCOMPLETE_PRIOR_ROUND) are dropped;
+      // red warnings (FORBIDDEN_BROKEN, DOUBLE_BYE) remain on the published round.
+      const published = publishRound(db, tournament, 2, td, {
+        expectedDrawId: prePublish.drawId,
+        expectedVersion: prePublish.version,
+      });
+      expect(published.warnings.some((w) => w.code === 'UNWANTED_PAIRED')).toBe(false);
+      expect(published.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(false);
+      expect(published.warnings.some((w) => w.code === 'FORBIDDEN_BROKEN')).toBe(true);
+      expect(published.warnings.some((w) => w.code === 'DOUBLE_BYE')).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
 });

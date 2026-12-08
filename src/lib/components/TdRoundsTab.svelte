@@ -10,7 +10,9 @@
   import { isPastCompletedRound } from '$lib/lifecycle.ts';
   import type { createOfflineQueue } from '$lib/offline.ts';
   import {
+    findIncompletePublishedRounds,
     findRematchWarningsByGame,
+    formatIncompletePriorPromptTitle,
     formatPairingWarning,
     formatRematchChip,
     formatRematchTooltip,
@@ -101,11 +103,70 @@
     );
   });
 
-  const rematchWarnings = $derived(formattedWarnings.filter((w) => w.severity === 'danger'));
-  const otherWarnings = $derived(formattedWarnings.filter((w) => w.severity !== 'danger'));
+  const dangerWarnings = $derived(formattedWarnings.filter((w) => w.severity === 'danger'));
+  const otherWarnings = $derived(
+    isDraft ? formattedWarnings.filter((w) => w.severity !== 'danger') : [],
+  );
   const rematchByGameId = $derived(
     activeRound ? findRematchWarningsByGame(activeRound, priorRounds) : new Map(),
   );
+
+  const dangerBannerMeta = $derived.by(() => {
+    const count = dangerWarnings.length;
+    if (count === 0) return { title: '', subtitle: '' };
+    const codes = new Set(dangerWarnings.map((w) => w.code));
+    if (codes.size === 1) {
+      const only = dangerWarnings[0]!.code;
+      if (only === 'REMATCH') {
+        return {
+          title:
+            count === 1
+              ? t('rematchWarningTitle', lang)
+              : `${t('rematchWarningsTitle', lang)} (${count})`,
+          subtitle: t('rematchWarningSubtitle', lang),
+        };
+      }
+      if (only === 'FORBIDDEN_BROKEN') {
+        return {
+          title:
+            count === 1
+              ? t('forbiddenWarningTitle', lang)
+              : `${t('forbiddenWarningsTitle', lang)} (${count})`,
+          subtitle: t('forbiddenWarningSubtitle', lang),
+        };
+      }
+      if (only === 'DOUBLE_BYE') {
+        return {
+          title:
+            count === 1
+              ? t('doubleByeWarningTitle', lang)
+              : `${t('doubleByeWarningsTitle', lang)} (${count})`,
+          subtitle:
+            count === 1
+              ? t('doubleByeWarningSubtitleSingle', lang)
+              : t('doubleByeWarningSubtitlePlural', lang),
+        };
+      }
+    }
+    return {
+      title: `${t('criticalWarningsTitle', lang)} (${count})`,
+      subtitle: '',
+    };
+  });
+
+  const incompletePublishedRounds = $derived(findIncompletePublishedRounds(tdState.rounds));
+  const incompletePriorForActiveDraft = $derived(
+    activeRound && isDraft
+      ? findIncompletePublishedRounds(tdState.rounds, activeRound.roundNumber)
+      : [],
+  );
+
+  let confirmIncompletePair = $state(false);
+  $effect(() => {
+    if (incompletePublishedRounds.length === 0 || hasDraft || locked) {
+      confirmIncompletePair = false;
+    }
+  });
 
   let busy = $state(false);
   let feedback = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -466,8 +527,19 @@
     }
   });
 
+  function requestGenerateNextRound() {
+    if (locked || busy) return;
+    if (incompletePublishedRounds.length > 0) {
+      closeAllMenus();
+      confirmIncompletePair = true;
+      return;
+    }
+    void generateNextRound();
+  }
+
   async function generateNextRound() {
     if (locked) return;
+    confirmIncompletePair = false;
     busy = true;
     feedback = null;
     closeAllMenus();
@@ -817,7 +889,7 @@
             type="button"
             class="round-pill round-pill-add"
             disabled={busy}
-            onclick={generateNextRound}
+            onclick={requestGenerateNextRound}
           >+ {t('round', lang)} {maxRound + 1}</button>
         {/if}
       </div>
@@ -860,6 +932,52 @@
         {/if}
       </div>
     </div>
+
+    {#if confirmIncompletePair && incompletePublishedRounds.length > 0 && !hasDraft && !locked}
+      {@const firstIncompleteRound = incompletePublishedRounds[0]!.roundNumber}
+      <div class="alert alert-warn alert-warn-panel incomplete-pair-confirm" role="alert">
+        <div class="warn-header">
+          <strong>{formatIncompletePriorPromptTitle(incompletePublishedRounds, lang)}</strong>
+        </div>
+        <p class="incomplete-pair-body">{t('incompletePriorBody', lang)}</p>
+        <div class="incomplete-pair-actions">
+          {#if selectedRoundNum !== firstIncompleteRound}
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={busy}
+              onclick={() => {
+                confirmIncompletePair = false;
+                pendingSelectedRound = null;
+                selectedRoundNum = firstIncompleteRound;
+                exitSwapMode();
+                closeAllMenus();
+              }}
+            >
+              {t('goToRound', lang)} {firstIncompleteRound}
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            disabled={busy}
+            onclick={generateNextRound}
+          >
+            {t('pairRoundAnyway', lang)} ({t('round', lang)} {maxRound + 1})
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            disabled={busy}
+            onclick={() => {
+              confirmIncompletePair = false;
+            }}
+          >
+            {t('cancel', lang)}
+          </button>
+        </div>
+      </div>
+    {/if}
 
     {#if isPastRoundLocked}
       <div class="past-round-lock-bar" role="status">
@@ -936,8 +1054,8 @@
       </div>
     {/if}
 
-    <!-- High-Severity Rematch Warnings -->
-    {#if rematchWarnings.length > 0}
+    <!-- High-Severity Pairing Warnings (kept on both draft and published rounds) -->
+    {#if dangerWarnings.length > 0}
       <div class="alert alert-rematch" role="alert">
         <div class="warn-header warn-header-danger">
           <svg
@@ -956,18 +1074,17 @@
             <line x1="12" y1="9" x2="12" y2="13" />
             <line x1="12" y1="17" x2="12.01" y2="17" />
           </svg>
-          <strong>
-            {rematchWarnings.length === 1
-              ? t('rematchWarningTitle', lang)
-              : `${t('rematchWarningsTitle', lang)} (${rematchWarnings.length})`}
-          </strong>
-          <span class="warn-subtitle">{t('rematchWarningSubtitle', lang)}</span>
+          <strong>{dangerBannerMeta.title}</strong>
+          {#if dangerBannerMeta.subtitle}
+            <span class="warn-subtitle">{dangerBannerMeta.subtitle}</span>
+          {/if}
         </div>
         <ul class="warn-list">
-          {#each rematchWarnings as w}
+          {#each dangerWarnings as w}
             <li class="warn-item">
+              <span class="warn-chip warn-chip-danger">{w.label}</span>
               {#if w.boardLabel}
-                <span class="warn-chip warn-chip-danger">{w.boardLabel}</span>
+                <span class="warn-board-tag">{w.boardLabel}</span>
               {/if}
               <span class="warn-text">
                 {#if w.playersText}
@@ -982,8 +1099,8 @@
       </div>
     {/if}
 
-    <!-- Standard Pairing Warnings -->
-    {#if otherWarnings.length > 0}
+    <!-- Draft-Only Standard Pairing Warnings (dropped on publish) -->
+    {#if isDraft && otherWarnings.length > 0}
       <div class="alert alert-warn alert-warn-panel">
         <div class="warn-header">
           <strong>
@@ -1006,6 +1123,21 @@
                   {w.detail}
                 {/if}
               </span>
+              {#if w.code === 'INCOMPLETE_PRIOR_ROUND' && incompletePriorForActiveDraft.length > 0}
+                {@const jumpRound = incompletePriorForActiveDraft[0]!.roundNumber}
+                <button
+                  type="button"
+                  class="warn-jump-link"
+                  onclick={() => {
+                    pendingSelectedRound = null;
+                    selectedRoundNum = jumpRound;
+                    exitSwapMode();
+                    closeAllMenus();
+                  }}
+                >
+                  {t('goToRound', lang)} {jumpRound} →
+                </button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -1735,6 +1867,37 @@
   }
   .warn-text {
     min-width: 0;
+  }
+  .warn-jump-link {
+    background: none;
+    border: none;
+    padding: 0 2px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--amber);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .warn-jump-link:hover {
+    opacity: 0.8;
+  }
+  .incomplete-pair-confirm {
+    margin-bottom: 10px;
+  }
+  .incomplete-pair-body {
+    margin: 6px 0 0;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .incomplete-pair-actions {
+    margin-top: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   /* Pairings Table (mirrors PublicViewContent.svelte) */

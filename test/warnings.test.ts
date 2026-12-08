@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import type { PairingWarning } from '../src/engine/types.ts';
 import {
+  findIncompletePublishedRounds,
   findRematchWarningsByGame,
+  formatIncompletePriorPromptTitle,
   formatPairingWarning,
   formatRematchChip,
   formatRematchTooltip,
+  isHighSeverityWarningCode,
   reconcileRoundWarnings,
 } from '../src/lib/warnings.ts';
 
@@ -19,11 +22,12 @@ const RAW_CODES = [
   'FORBIDDEN_BROKEN',
   'UNWANTED_PAIRED',
   'DOUBLE_BYE',
+  'INCOMPLETE_PRIOR_ROUND',
   'LARGE_SCORE_GAP',
 ];
 
 describe('pairing warning formatting & rematch matching', () => {
-  test('treats REMATCH as danger severity and formats clean EN/DE labels with no raw uppercase codes', () => {
+  test('classifies REMATCH, FORBIDDEN_BROKEN, and DOUBLE_BYE as danger and formats clean EN/DE labels with no raw uppercase codes', () => {
     const warnings: PairingWarning[] = [
       {
         code: 'REMATCH',
@@ -34,13 +38,7 @@ describe('pairing warning formatting & rematch matching', () => {
       },
       {
         code: 'FORBIDDEN_BROKEN',
-        message: 'Forbidden pairing forced between Keller Anna and Weber Jonas',
-        playerIds: ['p1', 'p2'],
-        table: 2,
-      },
-      {
-        code: 'UNWANTED_PAIRED',
-        message: 'Unwanted pairing between Keller Anna and Weber Jonas',
+        message: 'Forbidden pairing between Keller Anna and Weber Jonas',
         playerIds: ['p1', 'p2'],
         table: 2,
       },
@@ -51,18 +49,24 @@ describe('pairing warning formatting & rematch matching', () => {
         table: 0,
       },
       {
-        code: 'LARGE_SCORE_GAP',
-        message: 'Score gap of 4 between Keller Anna and Weber Jonas',
+        code: 'UNWANTED_PAIRED',
+        message: 'Unwanted pairing between Keller Anna and Weber Jonas',
         playerIds: ['p1', 'p2'],
-        table: 3,
-        scoreGap: 4,
+        table: 2,
+      },
+      {
+        code: 'INCOMPLETE_PRIOR_ROUND',
+        message: 'Paired with unrecorded results in Round 2 (2) (counted as 0 points)',
+        playerIds: [],
+        incompleteRounds: [{ roundNumber: 2, openCount: 2, tables: [4, 9] }],
       },
     ];
 
     for (const lang of ['en', 'de'] as const) {
       for (const w of warnings) {
         const formatted = formatPairingWarning(w, lang, { playerMap });
-        expect(formatted.severity).toBe(w.code === 'REMATCH' ? 'danger' : 'warn');
+        const expectedSeverity = isHighSeverityWarningCode(w.code) ? 'danger' : 'warn';
+        expect(formatted.severity).toBe(expectedSeverity);
         const combined = [
           formatted.label,
           formatted.boardLabel ?? '',
@@ -75,6 +79,12 @@ describe('pairing warning formatting & rematch matching', () => {
       }
     }
 
+    expect(formatPairingWarning(warnings[0]!, 'en', { playerMap }).severity).toBe('danger');
+    expect(formatPairingWarning(warnings[1]!, 'en', { playerMap }).severity).toBe('danger');
+    expect(formatPairingWarning(warnings[2]!, 'en', { playerMap }).severity).toBe('danger');
+    expect(formatPairingWarning(warnings[3]!, 'en', { playerMap }).severity).toBe('warn');
+    expect(formatPairingWarning(warnings[4]!, 'en', { playerMap }).severity).toBe('warn');
+
     const enRematch = formatPairingWarning(warnings[0]!, 'en', { playerMap });
     expect(enRematch.boardLabel).toBe('Board 2');
     expect(enRematch.playersText).toBe('Keller Anna vs. Weber Jonas');
@@ -85,20 +95,75 @@ describe('pairing warning formatting & rematch matching', () => {
     expect(deRematch.playersText).toBe('Keller Anna gegen Weber Jonas');
     expect(deRematch.detail).toBe('bereits in Runde 1 gespielt');
 
-    const deGap = formatPairingWarning(warnings[4]!, 'de', { playerMap });
-    expect(deGap.label).toBe('Punktabstand');
-    expect(deGap.detail).toBe('4 Punkte Abstand');
+    const enIncomplete = formatPairingWarning(warnings[4]!, 'en', { playerMap });
+    expect(enIncomplete.label).toBe('Missing results');
+    expect(enIncomplete.boardLabel).toBeNull();
+    expect(enIncomplete.playersText).toBeNull();
+    expect(enIncomplete.detail).toBe(
+      'Paired while Round 2 had 2 unrecorded results (Boards 4, 9) — counted as 0 pts; re-pair after entering them',
+    );
+
+    const deIncomplete = formatPairingWarning(warnings[4]!, 'de', { playerMap });
+    expect(deIncomplete.label).toBe('Fehlende Ergebnisse');
+    expect(deIncomplete.detail).toBe(
+      'Ausgelost mit 2 offenen Ergebnissen in Runde 2 (Bretter 4, 9) — als 0 Pkt. gewertet; nach Eingabe neu auslosen',
+    );
   });
 
-  test('infers board number, prior rounds, and score gap for legacy stored warnings', () => {
+  test('omits board list when >4 open games and formats multi-round incomplete warnings cleanly', () => {
+    const manyBoards = formatPairingWarning(
+      {
+        code: 'INCOMPLETE_PRIOR_ROUND',
+        message: 'Paired with unrecorded results in Round 1 (5) (counted as 0 points)',
+        playerIds: [],
+        incompleteRounds: [{ roundNumber: 1, openCount: 5, tables: [1, 2, 3, 4, 5] }],
+      },
+      'en',
+      { playerMap },
+    );
+    expect(manyBoards.detail).toBe(
+      'Paired while Round 1 had 5 unrecorded results — counted as 0 pts; re-pair after entering them',
+    );
+
+    const multiRoundEn = formatPairingWarning(
+      {
+        code: 'INCOMPLETE_PRIOR_ROUND',
+        message: 'Paired with unrecorded results in Round 1 (1), Round 2 (2) (counted as 0 points)',
+        playerIds: [],
+        incompleteRounds: [
+          { roundNumber: 1, openCount: 1, tables: [3] },
+          { roundNumber: 2, openCount: 2, tables: [1, 4] },
+        ],
+      },
+      'en',
+      { playerMap },
+    );
+    expect(multiRoundEn.detail).toBe(
+      'Paired while Round 1 (1) and Round 2 (2) had unrecorded results — counted as 0 pts; re-pair after entering them',
+    );
+
+    const multiRoundDe = formatPairingWarning(
+      {
+        code: 'INCOMPLETE_PRIOR_ROUND',
+        message: 'Paired with unrecorded results in Round 1 (1), Round 2 (2) (counted as 0 points)',
+        playerIds: [],
+        incompleteRounds: [
+          { roundNumber: 1, openCount: 1, tables: [3] },
+          { roundNumber: 2, openCount: 2, tables: [1, 4] },
+        ],
+      },
+      'de',
+      { playerMap },
+    );
+    expect(multiRoundDe.detail).toBe(
+      'Ausgelost mit offenen Ergebnissen in Runde 1 (1) und Runde 2 (2) — als 0 Pkt. gewertet; nach Eingabe neu auslosen',
+    );
+  });
+
+  test('infers board number and prior rounds for legacy stored rematch warnings', () => {
     const legacyRematch: PairingWarning = {
       code: 'REMATCH',
       message: 'Rematch between Keller Anna and Weber Jonas',
-      playerIds: ['p1', 'p2'],
-    };
-    const legacyGap: PairingWarning = {
-      code: 'LARGE_SCORE_GAP',
-      message: 'Score gap of 3 between Keller Anna and Weber Jonas',
       playerIds: ['p1', 'p2'],
     };
 
@@ -117,13 +182,6 @@ describe('pairing warning formatting & rematch matching', () => {
     expect(formattedRematch.previousRounds).toEqual([1, 3]);
     expect(formattedRematch.detail).toBe('already played in Rounds 1, 3');
 
-    const formattedGap = formatPairingWarning(legacyGap, 'en', {
-      playerMap,
-      roundGames,
-    });
-    expect(formattedGap.boardLabel).toBe('Board 5');
-    expect(formattedGap.detail).toBe('3-point score gap');
-
     const byGame = findRematchWarningsByGame(
       { roundNumber: 4, games: roundGames, warnings: [legacyRematch] },
       priorRounds,
@@ -136,7 +194,7 @@ describe('pairing warning formatting & rematch matching', () => {
     );
   });
 
-  test('reconciles missing and obsolete REMATCH warnings on legacy rounds', () => {
+  test('reconciles missing/obsolete REMATCH, strips retired LARGE_SCORE_GAP, and drops yellow warnings on published rounds', () => {
     const priorRounds = [
       {
         roundNumber: 1,
@@ -150,6 +208,7 @@ describe('pairing warning formatting & rematch matching', () => {
     // Legacy round with empty stored warnings despite p1 vs p2 repeating Round 1
     const missingStored = {
       roundNumber: 2,
+      status: 'draft' as const,
       games: [
         { id: 'g1', table: 1, whiteId: 'p2', blackId: 'p1' },
         { id: 'g2', table: 2, whiteId: 'p3', blackId: 'p5' },
@@ -165,32 +224,119 @@ describe('pairing warning formatting & rematch matching', () => {
       1,
     ]);
 
-    // Legacy round with an obsolete stored REMATCH after a pre-upgrade swap resolved it
-    const obsoleteStored = {
-      roundNumber: 2,
-      games: [
-        { id: 'g1', table: 1, whiteId: 'p1', blackId: 'p3' },
-        { id: 'g2', table: 2, whiteId: 'p2', blackId: 'p4' },
-      ],
-      warnings: [
-        {
-          code: 'REMATCH' as const,
-          message: 'Rematch between Keller Anna and Weber Jonas',
-          playerIds: ['p1', 'p2'],
-        },
-        {
-          code: 'LARGE_SCORE_GAP' as const,
-          message: 'Score gap of 3 between Keller Anna and Novak Mila',
-          playerIds: ['p1', 'p3'],
-          table: 1,
-          scoreGap: 3,
-        },
-      ],
-    };
-    const reconciledObsolete = reconcileRoundWarnings(obsoleteStored, priorRounds);
-    expect(reconciledObsolete.filter((w) => w.code === 'REMATCH')).toHaveLength(0);
-    expect(reconciledObsolete.filter((w) => w.code === 'LARGE_SCORE_GAP')).toHaveLength(1);
-    expect(findRematchWarningsByGame(obsoleteStored, priorRounds).size).toBe(0);
+    // Legacy draft with obsolete REMATCH + retired LARGE_SCORE_GAP + valid yellow/red warnings
+    const legacyMixedWarnings = [
+      {
+        code: 'REMATCH' as const,
+        message: 'Rematch between Keller Anna and Weber Jonas',
+        playerIds: ['p1', 'p2'],
+      },
+      {
+        code: 'LARGE_SCORE_GAP',
+        message: 'Score gap of 3 between Keller Anna and Novak Mila',
+        playerIds: ['p1', 'p3'],
+        table: 1,
+      },
+      {
+        code: 'FORBIDDEN_BROKEN' as const,
+        message: 'Forbidden pairing between Keller Anna and Novak Mila',
+        playerIds: ['p1', 'p3'],
+        table: 1,
+      },
+      {
+        code: 'DOUBLE_BYE' as const,
+        message: 'Novak Mila received more than one bye',
+        playerIds: ['p3'],
+        table: 0,
+      },
+      {
+        code: 'UNWANTED_PAIRED' as const,
+        message: 'Unwanted pairing between Weber Jonas and Player 4',
+        playerIds: ['p2', 'p4'],
+        table: 2,
+      },
+      {
+        code: 'INCOMPLETE_PRIOR_ROUND' as const,
+        message: 'Paired with unrecorded results in Round 1 (1)',
+        playerIds: [],
+        incompleteRounds: [{ roundNumber: 1, openCount: 1, tables: [1] }],
+      },
+    ] as unknown as PairingWarning[];
+
+    const draftGames = [
+      { id: 'g1', table: 1, whiteId: 'p1', blackId: 'p3' },
+      { id: 'g2', table: 2, whiteId: 'p2', blackId: 'p4' },
+    ];
+
+    const reconciledDraft = reconcileRoundWarnings(
+      { roundNumber: 2, status: 'draft', games: draftGames, warnings: legacyMixedWarnings },
+      priorRounds,
+    );
+    expect(reconciledDraft.map((w) => w.code)).toEqual([
+      'FORBIDDEN_BROKEN',
+      'DOUBLE_BYE',
+      'UNWANTED_PAIRED',
+      'INCOMPLETE_PRIOR_ROUND',
+    ]);
+
+    // Once published, yellow warnings drop while red warnings remain
+    const reconciledPublished = reconcileRoundWarnings(
+      { roundNumber: 2, status: 'published', games: draftGames, warnings: legacyMixedWarnings },
+      priorRounds,
+    );
+    expect(reconciledPublished.map((w) => w.code)).toEqual(['FORBIDDEN_BROKEN', 'DOUBLE_BYE']);
+    expect(
+      findRematchWarningsByGame(
+        { roundNumber: 2, status: 'published', games: draftGames, warnings: legacyMixedWarnings },
+        priorRounds,
+      ).size,
+    ).toBe(0);
+  });
+
+  test('detects incomplete published rounds and formats up-front prompt titles in EN/DE', () => {
+    const incomplete = findIncompletePublishedRounds([
+      {
+        roundNumber: 1,
+        status: 'published',
+        games: [
+          { table: 1, blackId: 'p2', result: 'white' },
+          { table: 0, blackId: null, result: 'white' },
+        ],
+      },
+      {
+        roundNumber: 2,
+        status: 'published',
+        games: [
+          { table: 4, blackId: 'p2', result: 'unknown' },
+          { table: 1, blackId: 'p4', result: 'unknown' },
+          { table: 2, blackId: 'p6', result: 'black' },
+        ],
+      },
+      {
+        roundNumber: 3,
+        status: 'draft',
+        games: [{ table: 1, blackId: 'p2', result: 'unknown' }],
+      },
+    ]);
+
+    expect(incomplete).toEqual([{ roundNumber: 2, openCount: 2, tables: [1, 4] }]);
+    expect(formatIncompletePriorPromptTitle(incomplete, 'en')).toBe(
+      'Round 2 still has 2 unrecorded results (Boards 1, 4)',
+    );
+    expect(formatIncompletePriorPromptTitle(incomplete, 'de')).toBe(
+      'Runde 2 hat noch 2 offene Ergebnisse (Bretter 1, 4)',
+    );
+
+    const multi = [
+      { roundNumber: 1, openCount: 1, tables: [2] },
+      { roundNumber: 2, openCount: 3, tables: [1, 3, 5] },
+    ];
+    expect(formatIncompletePriorPromptTitle(multi, 'en')).toBe(
+      'Unrecorded results in Round 1 (1) and Round 2 (3)',
+    );
+    expect(formatIncompletePriorPromptTitle(multi, 'de')).toBe(
+      'Offene Ergebnisse in Runde 1 (1) und Runde 2 (3)',
+    );
   });
 
   test('keeps forbidden-pair wording neutral and localizes details in DE even if players are absent', () => {
@@ -233,17 +379,5 @@ describe('pairing warning formatting & rematch matching', () => {
       { playerMap: emptyPlayers },
     );
     expect(missingRematchDe.detail).toBe('Bereits in Runde 1 gespielt');
-
-    const missingGapDe = formatPairingWarning(
-      {
-        code: 'LARGE_SCORE_GAP',
-        message: 'Score gap of 3 between Deleted A and Deleted B',
-        playerIds: ['x1', 'x2'],
-        scoreGap: 3,
-      },
-      'de',
-      { playerMap: emptyPlayers },
-    );
-    expect(missingGapDe.detail).toBe('3 Punkte Abstand');
   });
 });

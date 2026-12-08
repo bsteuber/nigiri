@@ -16,6 +16,7 @@ import type {
   Criterion,
   DrawUpDownMode,
   Game,
+  IncompletePriorRoundInfo,
   PairConstraint,
   PairRoundOptions,
   PairRoundResult,
@@ -1518,19 +1519,50 @@ function solveContextMatching(
   };
 }
 
-function scoreGroupOf(entry: StandingEntry, config: TournamentConfig): number {
-  const mainScore = config.system === 'macmahon' ? entry.mms : entry.nbw;
-  return Math.floor(mainScore + 1e-6);
+function collectIncompletePriorRoundWarning(
+  priorGames: ReadonlyArray<Game>,
+  round: number,
+): PairingWarning | null {
+  const openTablesByRound = new Map<number, number[]>();
+  for (const g of priorGames) {
+    if (g.round < 1 || g.round >= round || g.blackId === null || g.result !== 'unknown') continue;
+    const list = openTablesByRound.get(g.round);
+    if (list) list.push(g.table);
+    else openTablesByRound.set(g.round, [g.table]);
+  }
+  if (openTablesByRound.size === 0) return null;
+
+  const incompleteRounds: IncompletePriorRoundInfo[] = [...openTablesByRound.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([roundNumber, tables]) => {
+      const sortedTables = tables.filter((t) => t > 0).sort((a, b) => a - b);
+      return {
+        roundNumber,
+        openCount: tables.length,
+        ...(sortedTables.length > 0 ? { tables: sortedTables } : {}),
+      };
+    });
+
+  const summary = incompleteRounds
+    .map((r) => `Round ${r.roundNumber} (${r.openCount})`)
+    .join(', ');
+
+  return {
+    code: 'INCOMPLETE_PRIOR_ROUND',
+    message: `Paired with unrecorded results in ${summary} (counted as 0 points)`,
+    playerIds: [],
+    incompleteRounds,
+  };
 }
 
 function collectRoundWarnings(
   games: ReadonlyArray<Game>,
   history: TournamentHistory,
   priorGames: ReadonlyArray<Game>,
-  config: TournamentConfig,
   round: number,
   forbiddenPairs: ReadonlySet<string>,
   unwantedPairs: ReadonlySet<string>,
+  includeIncompletePriorRound: boolean,
 ): PairingWarning[] {
   const playedRoundsByPair = new Map<string, number[]>();
   for (const g of priorGames) {
@@ -1608,18 +1640,12 @@ function collectRoundWarnings(
         table: g.table,
       });
     }
+  }
 
-    if (e1 && e2) {
-      const gDiff = Math.abs(scoreGroupOf(e1, config) - scoreGroupOf(e2, config));
-      if (gDiff >= 3) {
-        warnings.push({
-          code: 'LARGE_SCORE_GAP',
-          message: `Score gap of ${gDiff} between ${name1} and ${name2}`,
-          playerIds: [g.whiteId, g.blackId],
-          table: g.table,
-          scoreGap: gDiff,
-        });
-      }
+  if (includeIncompletePriorRound) {
+    const incompleteWarning = collectIncompletePriorRoundWarning(priorGames, round);
+    if (incompleteWarning) {
+      warnings.push(incompleteWarning);
     }
   }
 
@@ -1627,7 +1653,7 @@ function collectRoundWarnings(
 }
 
 /**
- * Evaluate pairing warnings for a complete round's games (including locked and manually swapped pairings).
+ * Evaluate board-level pairing warnings for a complete round's games (including locked and manually swapped pairings).
  */
 export function evaluateRoundWarnings(
   games: ReadonlyArray<Game>,
@@ -1646,7 +1672,15 @@ export function evaluateRoundWarnings(
     if (c.kind === 'forbidden') forbiddenPairs.add(pk);
     else unwantedPairs.add(pk);
   }
-  return collectRoundWarnings(games, history, priorGames, config, round, forbiddenPairs, unwantedPairs);
+  return collectRoundWarnings(
+    games,
+    history,
+    priorGames,
+    round,
+    forbiddenPairs,
+    unwantedPairs,
+    false,
+  );
 }
 
 /**
@@ -1844,10 +1878,10 @@ export function pairRound(
     generatedGames,
     history,
     priorGames,
-    config,
     round,
     forbiddenPairs,
     unwantedPairs,
+    true,
   );
 
   return {

@@ -1,4 +1,4 @@
-import type { Game, PairingWarning } from '../engine/types.ts';
+import type { Game, IncompletePriorRoundInfo, PairingWarning } from '../engine/types.ts';
 import type { Lang } from './i18n.ts';
 
 export interface WarningPlayerSummary {
@@ -32,12 +32,17 @@ export interface FormattedPairingWarning {
   playersText: string | null;
   detail: string;
   previousRounds: number[];
+  incompleteRounds: IncompletePriorRoundInfo[];
   table: number | null;
 }
 
 export interface RematchGameBadge {
   warning: PairingWarning;
   previousRounds: number[];
+}
+
+export function isHighSeverityWarningCode(code: PairingWarning['code'] | string): boolean {
+  return code === 'REMATCH' || code === 'FORBIDDEN_BROKEN' || code === 'DOUBLE_BYE';
 }
 
 function pairMatches(a1: string, a2: string, b1: string, b2: string): boolean {
@@ -119,18 +124,117 @@ function warningLabel(code: PairingWarning['code'], lang: Lang): string {
       return lang === 'de' ? 'Unerwünschte Paarung' : 'Unwanted pair';
     case 'DOUBLE_BYE':
       return lang === 'de' ? 'Mehrfaches Freilos' : 'Repeat bye';
-    case 'LARGE_SCORE_GAP':
-      return lang === 'de' ? 'Punktabstand' : 'Score gap';
+    case 'INCOMPLETE_PRIOR_ROUND':
+      return lang === 'de' ? 'Fehlende Ergebnisse' : 'Missing results';
     default:
       return humanizeFallbackCode(String(code));
   }
 }
 
-function parseGapFromMessage(message: string): number | null {
-  const m = /Score gap of (\d+)/i.exec(message);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return Number.isFinite(n) ? n : null;
+function formatBoardsSuffix(tables: ReadonlyArray<number> | undefined, lang: Lang): string {
+  if (!tables || tables.length === 0 || tables.length > 4) return '';
+  const sorted = [...tables].filter((t) => t > 0).sort((a, b) => a - b);
+  if (sorted.length === 0 || sorted.length > 4) return '';
+  if (sorted.length === 1) {
+    return lang === 'de' ? ` (Brett ${sorted[0]})` : ` (Board ${sorted[0]})`;
+  }
+  return lang === 'de'
+    ? ` (Bretter ${sorted.join(', ')})`
+    : ` (Boards ${sorted.join(', ')})`;
+}
+
+function joinRoundList(items: ReadonlyArray<string>, lang: Lang): string {
+  if (items.length <= 1) return items[0] ?? '';
+  if (items.length === 2) {
+    return `${items[0]} ${lang === 'de' ? 'und' : 'and'} ${items[1]}`;
+  }
+  return items.join(', ');
+}
+
+export function findIncompletePublishedRounds(
+  rounds: ReadonlyArray<{
+    roundNumber: number;
+    status: 'draft' | 'published';
+    games: ReadonlyArray<Pick<Game, 'table' | 'blackId' | 'result'>>;
+  }>,
+  beforeRoundNumber?: number,
+): IncompletePriorRoundInfo[] {
+  const result: IncompletePriorRoundInfo[] = [];
+  for (const r of rounds) {
+    if (r.status !== 'published') continue;
+    if (beforeRoundNumber !== undefined && r.roundNumber >= beforeRoundNumber) continue;
+    const openGames = r.games.filter((g) => g.blackId !== null && g.result === 'unknown');
+    if (openGames.length === 0) continue;
+    const tables = openGames
+      .map((g) => g.table)
+      .filter((t) => t > 0)
+      .sort((a, b) => a - b);
+    result.push({
+      roundNumber: r.roundNumber,
+      openCount: openGames.length,
+      ...(tables.length > 0 ? { tables } : {}),
+    });
+  }
+  return result.sort((a, b) => a.roundNumber - b.roundNumber);
+}
+
+export function formatIncompletePriorPromptTitle(
+  incompleteRounds: ReadonlyArray<IncompletePriorRoundInfo>,
+  lang: Lang,
+): string {
+  if (incompleteRounds.length === 1) {
+    const r = incompleteRounds[0]!;
+    const boards = formatBoardsSuffix(r.tables, lang);
+    if (lang === 'de') {
+      const noun = r.openCount === 1 ? 'offenes Ergebnis' : 'offene Ergebnisse';
+      return `Runde ${r.roundNumber} hat noch ${r.openCount} ${noun}${boards}`;
+    }
+    const noun = r.openCount === 1 ? 'unrecorded result' : 'unrecorded results';
+    return `Round ${r.roundNumber} still has ${r.openCount} ${noun}${boards}`;
+  }
+
+  const list = joinRoundList(
+    incompleteRounds.map((r) =>
+      lang === 'de' ? `Runde ${r.roundNumber} (${r.openCount})` : `Round ${r.roundNumber} (${r.openCount})`,
+    ),
+    lang,
+  );
+  return lang === 'de'
+    ? `Offene Ergebnisse in ${list}`
+    : `Unrecorded results in ${list}`;
+}
+
+function formatIncompletePriorDetail(
+  incompleteRounds: ReadonlyArray<IncompletePriorRoundInfo>,
+  lang: Lang,
+): string {
+  if (incompleteRounds.length === 1) {
+    const r = incompleteRounds[0]!;
+    const boards = formatBoardsSuffix(r.tables, lang);
+    if (lang === 'de') {
+      const noun = r.openCount === 1 ? 'offenem Ergebnis' : 'offenen Ergebnissen';
+      return `Ausgelost mit ${r.openCount} ${noun} in Runde ${r.roundNumber}${boards} — als 0 Pkt. gewertet; nach Eingabe neu auslosen`;
+    }
+    const noun = r.openCount === 1 ? 'unrecorded result' : 'unrecorded results';
+    const pronoun = r.openCount === 1 ? 'it' : 'them';
+    return `Paired while Round ${r.roundNumber} had ${r.openCount} ${noun}${boards} — counted as 0 pts; re-pair after entering ${pronoun}`;
+  }
+
+  if (incompleteRounds.length > 1) {
+    const list = joinRoundList(
+      incompleteRounds.map((r) =>
+        lang === 'de' ? `Runde ${r.roundNumber} (${r.openCount})` : `Round ${r.roundNumber} (${r.openCount})`,
+      ),
+      lang,
+    );
+    return lang === 'de'
+      ? `Ausgelost mit offenen Ergebnissen in ${list} — als 0 Pkt. gewertet; nach Eingabe neu auslosen`
+      : `Paired while ${list} had unrecorded results — counted as 0 pts; re-pair after entering them`;
+  }
+
+  return lang === 'de'
+    ? 'Ausgelost mit offenen Ergebnissen in früheren Runden — als 0 Pkt. gewertet; nach Eingabe neu auslosen'
+    : 'Paired while earlier rounds had unrecorded results — counted as 0 pts; re-pair after entering them';
 }
 
 export function formatRematchDetail(previousRounds: ReadonlyArray<number>, lang: Lang): string {
@@ -163,11 +267,13 @@ export function formatRematchTooltip(previousRounds: ReadonlyArray<number>, lang
 
 /**
  * Reconcile a round's stored warnings against its actual games and prior rounds so legacy
- * pre-upgrade drafts/rounds never hide an active rematch or display an obsolete rematch warning.
+ * pre-upgrade drafts/rounds never hide an active rematch, never display an obsolete rematch
+ * or retired LARGE_SCORE_GAP warning, and drop soft draft warnings once published.
  */
 export function reconcileRoundWarnings(
   round: {
     roundNumber: number;
+    status?: 'draft' | 'published';
     games: ReadonlyArray<WarningRoundGame>;
     warnings: ReadonlyArray<PairingWarning>;
   },
@@ -216,7 +322,14 @@ export function reconcileRoundWarnings(
     });
   }
 
-  const nonRematchWarnings = round.warnings.filter((w) => w.code !== 'REMATCH');
+  const isPublished = round.status === 'published';
+  const nonRematchWarnings = round.warnings.filter((w) => {
+    const code = w.code as string;
+    if (code === 'REMATCH' || code === 'LARGE_SCORE_GAP') return false;
+    if (isPublished && !isHighSeverityWarningCode(code)) return false;
+    return true;
+  });
+
   return [...liveRematches, ...nonRematchWarnings];
 }
 
@@ -225,7 +338,7 @@ export function formatPairingWarning(
   lang: Lang,
   ctx: WarningFormatContext,
 ): FormattedPairingWarning {
-  const severity: 'danger' | 'warn' = warning.code === 'REMATCH' ? 'danger' : 'warn';
+  const severity: 'danger' | 'warn' = isHighSeverityWarningCode(warning.code) ? 'danger' : 'warn';
   const label = warningLabel(warning.code, lang);
   const table = resolveTable(warning, ctx.roundGames);
   const boardLabel =
@@ -237,7 +350,11 @@ export function formatPairingWarning(
     .map(formatName);
 
   const hasExpectedPlayers =
-    warning.code === 'DOUBLE_BYE' ? resolvedNames.length >= 1 : resolvedNames.length >= 2;
+    warning.code === 'INCOMPLETE_PRIOR_ROUND'
+      ? false
+      : warning.code === 'DOUBLE_BYE'
+        ? resolvedNames.length >= 1
+        : resolvedNames.length >= 2;
   const playersText = hasExpectedPlayers
     ? warning.code === 'DOUBLE_BYE'
       ? resolvedNames[0]!
@@ -246,6 +363,10 @@ export function formatPairingWarning(
 
   const previousRounds =
     warning.code === 'REMATCH' ? resolvePreviousRounds(warning, ctx.priorRounds) : [];
+  const incompleteRounds =
+    warning.code === 'INCOMPLETE_PRIOR_ROUND'
+      ? [...(warning.incompleteRounds ?? [])].sort((a, b) => a.roundNumber - b.roundNumber)
+      : [];
 
   let detail: string;
   switch (warning.code) {
@@ -278,20 +399,19 @@ export function formatPairingWarning(
           ? 'hatte bereits ein Freilos in einer früheren Runde'
           : 'already received a bye in an earlier round';
       break;
-    case 'LARGE_SCORE_GAP': {
-      const gap = warning.scoreGap ?? parseGapFromMessage(warning.message);
-      if (gap !== null) {
-        detail = lang === 'de' ? `${gap} Punkte Abstand` : `${gap}-point score gap`;
-      } else {
-        detail = lang === 'de' ? 'großer Punktabstand' : 'large score gap';
-      }
+    case 'INCOMPLETE_PRIOR_ROUND':
+      detail = formatIncompletePriorDetail(incompleteRounds, lang);
       break;
-    }
     default:
       detail = warning.message;
   }
 
-  if (playersText === null && warning.code !== 'FORBIDDEN_BROKEN' && warning.code !== 'UNWANTED_PAIRED') {
+  if (
+    playersText === null &&
+    warning.code !== 'FORBIDDEN_BROKEN' &&
+    warning.code !== 'UNWANTED_PAIRED' &&
+    warning.code !== 'INCOMPLETE_PRIOR_ROUND'
+  ) {
     detail = capitalizeSentence(detail);
   }
 
@@ -303,6 +423,7 @@ export function formatPairingWarning(
     playersText,
     detail,
     previousRounds,
+    incompleteRounds,
     table,
   };
 }
@@ -310,6 +431,7 @@ export function formatPairingWarning(
 export function findRematchWarningsByGame(
   round: {
     roundNumber: number;
+    status?: 'draft' | 'published';
     games: ReadonlyArray<WarningRoundGame & { id: string }>;
     warnings: ReadonlyArray<PairingWarning>;
   },

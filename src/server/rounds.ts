@@ -3,7 +3,8 @@ import { computeHandicap } from '../engine/handicap.ts';
 import { resolveEffectiveConfig } from '../engine/macmahon.ts';
 import { evaluateRoundWarnings, pairRound } from '../engine/pairer.ts';
 import { computeHistory } from '../engine/scoring.ts';
-import type { GameResult } from '../engine/types.ts';
+import type { GameResult, PairingWarning } from '../engine/types.ts';
+import { isHighSeverityWarningCode } from '../lib/warnings.ts';
 import type { AuthUser } from './auth.ts';
 import { logAudit, nowIso, randomId } from './db.ts';
 import { publicSseHub } from './sse.ts';
@@ -366,7 +367,7 @@ export function publishRound(
       tournament.config,
       roundNumber,
       constraints,
-    );
+    ).filter((w) => isHighSeverityWarningCode(w.code));
 
     nextPublishedRound = Math.max(tournament.publishedRound, roundNumber);
     db.query(
@@ -716,14 +717,20 @@ export function swapDraftPlayers(
           : g,
       );
       const constraints = listPairConstraints(db, tournament.id);
-      const warnings = evaluateRoundWarnings(
-        updatedGames,
-        players,
-        priorGames,
-        tournament.config,
-        roundNumber,
-        constraints,
+      const preservedIncomplete = target.warnings.filter(
+        (w): w is PairingWarning => w.code === 'INCOMPLETE_PRIOR_ROUND',
       );
+      const warnings = [
+        ...evaluateRoundWarnings(
+          updatedGames,
+          players,
+          priorGames,
+          tournament.config,
+          roundNumber,
+          constraints,
+        ),
+        ...preservedIncomplete,
+      ];
 
       db.query(
         `UPDATE rounds SET version = version + 1, warnings_json = ?, updated_at = ? WHERE tournament_id = ? AND round_number = ?`,
@@ -861,14 +868,20 @@ export function swapDraftPlayers(
       return g;
     });
     const constraints = listPairConstraints(db, tournament.id);
-    const warnings = evaluateRoundWarnings(
-      updatedGames,
-      players,
-      priorGames,
-      tournament.config,
-      roundNumber,
-      constraints,
+    const preservedIncomplete = target.warnings.filter(
+      (w): w is PairingWarning => w.code === 'INCOMPLETE_PRIOR_ROUND',
     );
+    const warnings = [
+      ...evaluateRoundWarnings(
+        updatedGames,
+        players,
+        priorGames,
+        tournament.config,
+        roundNumber,
+        constraints,
+      ),
+      ...preservedIncomplete,
+    ];
 
     db.query(
       `UPDATE rounds SET version = version + 1, warnings_json = ?, updated_at = ? WHERE tournament_id = ? AND round_number = ?`,
