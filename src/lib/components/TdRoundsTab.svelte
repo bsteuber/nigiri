@@ -539,6 +539,14 @@
 
   async function generateNextRound(allowIncompletePriorRounds = false) {
     if (locked) return;
+    const expectedRoundNumber = maxRound + 1;
+    const confirmedIncompleteRounds = allowIncompletePriorRounds
+      ? incompletePublishedRounds.map((r) => ({
+          roundNumber: r.roundNumber,
+          openCount: r.openCount,
+          ...(r.tables ? { tables: [...r.tables] } : {}),
+        }))
+      : undefined;
     confirmIncompletePair = false;
     busy = true;
     feedback = null;
@@ -548,9 +556,12 @@
         `/api/tournaments/${encodeURIComponent(slug)}/rounds`,
         {
           method: 'POST',
-          body: JSON.stringify(
-            allowIncompletePriorRounds ? { allowIncompletePriorRounds: true } : {},
-          ),
+          body: JSON.stringify({
+            expectedRoundNumber,
+            ...(allowIncompletePriorRounds
+              ? { allowIncompletePriorRounds: true, confirmedIncompleteRounds }
+              : {}),
+          }),
         },
       );
       pendingSelectedRound = res.round.roundNumber;
@@ -560,6 +571,9 @@
       if (err instanceof ApiError && err.code === 'incomplete_prior_rounds') {
         await onRefresh();
         confirmIncompletePair = true;
+      } else if (err instanceof ApiError && err.code === 'round_conflict') {
+        await onRefresh();
+        feedback = { kind: 'error', text: err.message };
       } else {
         feedback = { kind: 'error', text: err instanceof Error ? err.message : String(err) };
       }

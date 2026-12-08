@@ -812,9 +812,26 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
         incompleteRounds: [{ roundNumber: 1, openCount: 1, tables: [1] }],
       });
 
-      // Explicit confirmation allows generating Round 2 while Round 1 Board 1 is still open -> INCOMPLETE_PRIOR_ROUND warning appears
+      // Stale confirmation bound to fewer/different open boards must also be rejected with 409
+      let staleConfirmErr: unknown;
+      try {
+        generateDraftRound(db, tournament, td, {
+          expectedRoundNumber: 2,
+          allowIncompletePriorRounds: true,
+          confirmedIncompleteRounds: [{ roundNumber: 1, openCount: 1, tables: [2] }],
+        });
+      } catch (err) {
+        staleConfirmErr = err;
+      }
+      expect(staleConfirmErr).toBeInstanceOf(ServiceError);
+      expect((staleConfirmErr as ServiceError).status).toBe(409);
+      expect((staleConfirmErr as ServiceError).code).toBe('incomplete_prior_rounds');
+
+      // Explicit confirmation bound to Round 2 and its shown open board succeeds -> INCOMPLETE_PRIOR_ROUND appears
       const r2Draft = generateDraftRound(db, tournament, td, {
+        expectedRoundNumber: 2,
         allowIncompletePriorRounds: true,
+        confirmedIncompleteRounds: [{ roundNumber: 1, openCount: 1, tables: [1] }],
       });
       const incompleteWarn = r2Draft.warnings.find((w) => w.code === 'INCOMPLETE_PRIOR_ROUND');
       expect(incompleteWarn).toBeDefined();
@@ -839,19 +856,27 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
       });
       expect(afterColorFlip.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(true);
 
-      // Lock EVERY game (including the bye) and click Re-pair unlocked:
-      // because zero games were re-paired, INCOMPLETE_PRIOR_ROUND must remain preserved!
+      // Lock all non-bye boards (leaving the bye row unlocked, as in normal UI):
+      // because every board stays locked and the bye recipient stays identical,
+      // Re-pair unlocked must preserve INCOMPLETE_PRIOR_ROUND!
       for (const g of afterColorFlip.games) {
+        if (g.blackId === null) continue;
         updateGame(db, tournament, g.id, td, { locked: true, expectedVersion: g.version });
       }
-      const afterAllLockedRepair = repairUnlockedGames(db, tournament, 2, td);
-      expect(afterAllLockedRepair.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(true);
-      expect(afterAllLockedRepair.games.map((g) => g.id).sort()).toEqual(
-        afterColorFlip.games.map((g) => g.id).sort(),
+      const afterAllBoardsLockedRepair = repairUnlockedGames(db, tournament, 2, td);
+      expect(
+        afterAllBoardsLockedRepair.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND'),
+      ).toBe(true);
+      expect(
+        afterAllBoardsLockedRepair.games.filter((g) => g.blackId !== null).map((g) => g.id).sort(),
+      ).toEqual(afterColorFlip.games.filter((g) => g.blackId !== null).map((g) => g.id).sort());
+      expect(afterAllBoardsLockedRepair.games.find((g) => g.blackId === null)!.whiteId).toBe(
+        afterColorFlip.games.find((g) => g.blackId === null)!.whiteId,
       );
 
       // Unlock games and re-pair: now Round 2 actually re-pairs with complete Round 1 results and clears the warning
-      for (const g of afterAllLockedRepair.games) {
+      for (const g of afterAllBoardsLockedRepair.games) {
+        if (!g.locked) continue;
         updateGame(db, tournament, g.id, td, { locked: false, expectedVersion: g.version });
       }
       const afterRepair = repairUnlockedGames(db, tournament, 2, td);
@@ -918,6 +943,23 @@ describe('Tournament lifecycle, draft/publish boundary, manual overrides & optim
       expect(published.warnings.some((w) => w.code === 'INCOMPLETE_PRIOR_ROUND')).toBe(false);
       expect(published.warnings.some((w) => w.code === 'FORBIDDEN_BROKEN')).toBe(true);
       expect(published.warnings.some((w) => w.code === 'DOUBLE_BYE')).toBe(true);
+
+      // A stale "Pair anyway (Round 2)" confirmation arriving after Round 2 was already published
+      // must be rejected with 409 round_conflict rather than silently creating Round 3.
+      let staleRoundErr: unknown;
+      try {
+        generateDraftRound(db, tournament, td, {
+          expectedRoundNumber: 2,
+          allowIncompletePriorRounds: true,
+          confirmedIncompleteRounds: [{ roundNumber: 1, openCount: 1, tables: [1] }],
+        });
+      } catch (err) {
+        staleRoundErr = err;
+      }
+      expect(staleRoundErr).toBeInstanceOf(ServiceError);
+      expect((staleRoundErr as ServiceError).status).toBe(409);
+      expect((staleRoundErr as ServiceError).code).toBe('round_conflict');
+      expect(listRoundsWithGames(db, tournament.id).map((r) => r.roundNumber)).toEqual([1, 2]);
     } finally {
       db.close();
     }

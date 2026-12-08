@@ -3,7 +3,7 @@ import { computeHandicap } from '../engine/handicap.ts';
 import { resolveEffectiveConfig } from '../engine/macmahon.ts';
 import { evaluateRoundWarnings, pairRound } from '../engine/pairer.ts';
 import { computeHistory } from '../engine/scoring.ts';
-import type { GameResult, PairingWarning } from '../engine/types.ts';
+import type { GameResult, IncompletePriorRoundInfo, PairingWarning } from '../engine/types.ts';
 import { findIncompletePublishedRounds, isHighSeverityWarningCode } from '../lib/warnings.ts';
 import type { AuthUser } from './auth.ts';
 import { logAudit, nowIso, randomId } from './db.ts';
@@ -133,6 +133,26 @@ function getGame(db: Database, tournamentId: string, gameId: string): StoredGame
   return row ? mapGameRow(row) : null;
 }
 
+function isIncompleteConfirmationStale(
+  current: ReadonlyArray<IncompletePriorRoundInfo>,
+  confirmed: ReadonlyArray<IncompletePriorRoundInfo>,
+): boolean {
+  const confirmedByRound = new Map(confirmed.map((r) => [r.roundNumber, r]));
+  for (const r of current) {
+    const c = confirmedByRound.get(r.roundNumber);
+    if (!c) return true;
+    if (r.openCount > c.openCount) return true;
+    if (r.tables && r.tables.length > 0) {
+      if (!c.tables || c.tables.length === 0) return true;
+      const confirmedTables = new Set(c.tables);
+      for (const table of r.tables) {
+        if (!confirmedTables.has(table)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Generate a new DRAFT round using the pure pairing engine (`src/engine/pairer.ts`).
  * Draft pairings are NEVER broadcast to public SSE and do NOT touch `public_updated_at`.
@@ -144,7 +164,9 @@ export function generateDraftRound(
   options: {
     manualByePlayerId?: string;
     randomSeed?: number;
+    expectedRoundNumber?: number;
     allowIncompletePriorRounds?: boolean;
+    confirmedIncompleteRounds?: ReadonlyArray<IncompletePriorRoundInfo>;
   } = {},
 ): StoredRound {
   const rounds = listRoundsWithGames(db, tournament.id);
@@ -158,6 +180,13 @@ export function generateDraftRound(
   }
 
   const nextRound = rounds.reduce((m, r) => Math.max(m, r.roundNumber), 0) + 1;
+  if (options.expectedRoundNumber !== undefined && nextRound !== options.expectedRoundNumber) {
+    throw new ServiceError(
+      409,
+      'round_conflict',
+      `Expected to pair Round ${options.expectedRoundNumber}, but the next round is Round ${nextRound}.`,
+    );
+  }
   if (nextRound > tournament.config.totalRounds) {
     throw new ServiceError(
       400,
@@ -198,7 +227,12 @@ export function generateDraftRound(
   }
 
   const incompletePriorRounds = findIncompletePublishedRounds(rounds, nextRound);
-  if (incompletePriorRounds.length > 0 && !options.allowIncompletePriorRounds) {
+  if (
+    incompletePriorRounds.length > 0 &&
+    (!options.allowIncompletePriorRounds ||
+      (options.confirmedIncompleteRounds !== undefined &&
+        isIncompleteConfirmationStale(incompletePriorRounds, options.confirmedIncompleteRounds)))
+  ) {
     const summary = incompletePriorRounds
       .map((r) => `Round ${r.roundNumber} (${r.openCount})`)
       .join(', ');
@@ -268,7 +302,15 @@ export function generateDraftRound(
       );
     }
     const freshIncompletePriorRounds = findIncompletePublishedRounds(freshRounds, freshNextRound);
-    if (freshIncompletePriorRounds.length > 0 && !options.allowIncompletePriorRounds) {
+    if (
+      freshIncompletePriorRounds.length > 0 &&
+      (!options.allowIncompletePriorRounds ||
+        (options.confirmedIncompleteRounds !== undefined &&
+          isIncompleteConfirmationStale(
+            freshIncompletePriorRounds,
+            options.confirmedIncompleteRounds,
+          )))
+    ) {
       const summary = freshIncompletePriorRounds
         .map((r) => `Round ${r.roundNumber} (${r.openCount})`)
         .join(', ');
@@ -649,10 +691,14 @@ export function repairUnlockedGames(
       );
     }
 
-    const repairedAnyGame =
-      target.games.some((g) => !lockedIds.has(g.id)) ||
-      result.games.some((g) => !lockedIds.has(g.id));
-    const nextWarnings = repairedAnyGame
+    const unlockedResultBoards = result.games.filter(
+      (g) => !lockedIds.has(g.id) && g.blackId !== null,
+    );
+    const prevByePlayerId = target.games.find((g) => g.blackId === null)?.whiteId ?? null;
+    const nextByePlayerId = result.games.find((g) => g.blackId === null)?.whiteId ?? null;
+    const repairedAnyPairing =
+      unlockedResultBoards.length > 0 || prevByePlayerId !== nextByePlayerId;
+    const nextWarnings = repairedAnyPairing
       ? result.warnings
       : [
           ...result.warnings.filter((w) => w.code !== 'INCOMPLETE_PRIOR_ROUND'),
