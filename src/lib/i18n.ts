@@ -258,6 +258,8 @@ const DICT = {
   findPlayerPlaceholder: { de: 'Spieler suchen…', en: 'Find player…' },
   clickWinnerHint: { de: 'Klicken zum Markieren als Sieger', en: 'Click to mark winner' },
   clickClearWinnerHint: { de: 'Erneut klicken zum Löschen', en: 'Click again to clear' },
+  resultWhiteWin: { de: 'Weiß gewinnt', en: 'White wins' },
+  resultBlackWin: { de: 'Schwarz gewinnt', en: 'Black wins' },
   table: { de: 'Brett', en: 'Board' },
   white: { de: 'Weiß', en: 'White' },
   black: { de: 'Schwarz', en: 'Black' },

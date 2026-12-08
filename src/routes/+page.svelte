@@ -385,6 +385,9 @@
     display: flex;
     gap: 8px;
   }
+  .create-card {
+    container-type: inline-size;
+  }
   .form-stack {
     display: flex;
     flex-direction: column;
@@ -396,16 +399,27 @@
     gap: 4px;
     font-size: 13px;
     font-weight: 500;
+    min-width: 0;
   }
   .row-2 {
     display: grid;
-    grid-template-columns: 2fr 1fr;
+    grid-template-columns: minmax(0, 2fr) minmax(84px, 1fr);
     gap: 10px;
   }
   .row-3 {
     display: grid;
-    grid-template-columns: 1fr 1fr 0.7fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(84px, 0.7fr);
     gap: 10px;
+  }
+  @container (max-width: 430px) {
+    .row-3 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (max-width: 310px) {
+    .row-3 {
+      grid-template-columns: 1fr;
+    }
   }
   .side-stack {
     display: flex;

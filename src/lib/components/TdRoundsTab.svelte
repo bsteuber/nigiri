@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { computeKomi } from '../../engine/handicap.ts';
   import { computeAutoMmBar } from '../../engine/macmahon.ts';
   import { effectiveRank, formatRank } from '../../engine/rank.ts';
   import type { GameResult } from '../../engine/types.ts';
@@ -239,6 +240,16 @@
   function isDraw(g: StoredGame): boolean {
     return g.blackId !== null && g.result === 'jigo';
   }
+
+  function isIntegerKomiGame(g: StoredGame): boolean {
+    return Number.isInteger(computeKomi(g.handicap, tdState.tournament.config.handicap));
+  }
+
+  const hasIntegerKomiInRound = $derived(
+    activeRound
+      ? activeRound.games.some((g) => g.blackId !== null && isIntegerKomiGame(g))
+      : false,
+  );
 
   function rareResultShort(result: GameResult): string | null {
     switch (result) {
@@ -621,6 +632,12 @@
     void setResult(game, nextResult);
   }
 
+  function toggleQuickResult(game: StoredGame, target: 'white' | 'black' | 'jigo') {
+    if (game.blackId === null || isDraft) return;
+    const nextResult: GameResult = game.result === target ? 'unknown' : target;
+    void setResult(game, nextResult);
+  }
+
   async function setResult(game: StoredGame, result: GameResult, restoreMenuFocus = false) {
     closeAllMenus(restoreMenuFocus);
     onOptimisticGameResult(game.id, result);
@@ -967,11 +984,11 @@
                 <span>{t('black', lang)}</span>
               </span>
             </th>
-            <th class="col-actions">
+            <th class="col-actions" class:col-actions-results={!isDraft}>
               {#if isDraft}
                 {t('draftBoardEdit', lang)}
               {:else}
-                <span class="sr-only">{t('moreResults', lang)}</span>
+                {t('result', lang)}
               {/if}
             </th>
           </tr>
@@ -993,7 +1010,9 @@
               {@const wDef = isDefaultWin(game, 'white')}
               {@const bDef = isDefaultWin(game, 'black')}
               {@const draw = isDraw(game)}
-              {@const rareShort = rareResultShort(game.result)}
+              {@const showJigoBox = !isBye && isIntegerKomiGame(game)}
+              {@const rareShort =
+                showJigoBox && game.result === 'jigo' ? null : rareResultShort(game.result)}
               {@const rematchInfo = rematchByGameId.get(game.id) ?? null}
               <tr
                 class:row-match={wMatch || bMatch}
@@ -1155,7 +1174,7 @@
                 </td>
 
                 <!-- Right Actions Column -->
-                <td class="col-actions">
+                <td class="col-actions" class:col-actions-results={!isDraft}>
                   {#if isDraft}
                     <div class="draft-row-actions">
                       {#if rematchInfo}
@@ -1211,14 +1230,72 @@
                     </div>
                   {:else if !isBye}
                     <div class="published-row-actions">
-                      {#if rematchInfo}
-                        <span
-                          class="rematch-chip"
-                          title={formatRematchTooltip(rematchInfo.previousRounds, lang)}
+                      <div class="res-cb-group" role="group" aria-label={t('result', lang)}>
+                        <button
+                          type="button"
+                          class="res-cb"
+                          class:checked={game.result === 'white'}
+                          aria-pressed={game.result === 'white'}
+                          aria-label={t('resultWhiteWin', lang)}
+                          title={game.result === 'white'
+                            ? t('clickClearWinnerHint', lang)
+                            : t('resultWhiteWin', lang)}
+                          onclick={() => toggleQuickResult(game, 'white')}
                         >
-                          {formatRematchChip(rematchInfo.previousRounds, lang)}
-                        </span>
-                      {/if}
+                          <span class="res-cb-box" aria-hidden="true">
+                            {#if game.result === 'white'}
+                              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                                <polyline points="2.2 6.3 4.9 9 9.8 3.2" />
+                              </svg>
+                            {/if}
+                          </span>
+                          <span>{t('resWhite', lang)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="res-cb"
+                          class:checked={game.result === 'black'}
+                          aria-pressed={game.result === 'black'}
+                          aria-label={t('resultBlackWin', lang)}
+                          title={game.result === 'black'
+                            ? t('clickClearWinnerHint', lang)
+                            : t('resultBlackWin', lang)}
+                          onclick={() => toggleQuickResult(game, 'black')}
+                        >
+                          <span class="res-cb-box" aria-hidden="true">
+                            {#if game.result === 'black'}
+                              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                                <polyline points="2.2 6.3 4.9 9 9.8 3.2" />
+                              </svg>
+                            {/if}
+                          </span>
+                          <span>{t('resBlack', lang)}</span>
+                        </button>
+                        {#if showJigoBox}
+                          <button
+                            type="button"
+                            class="res-cb res-cb-jigo"
+                            class:checked={game.result === 'jigo'}
+                            aria-pressed={game.result === 'jigo'}
+                            aria-label={t('resDrawFull', lang)}
+                            title={game.result === 'jigo'
+                              ? t('clickClearWinnerHint', lang)
+                              : t('resDrawFull', lang)}
+                            onclick={() => toggleQuickResult(game, 'jigo')}
+                          >
+                            <span class="res-cb-box" aria-hidden="true">
+                              {#if game.result === 'jigo'}
+                                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                                  <polyline points="2.2 6.3 4.9 9 9.8 3.2" />
+                                </svg>
+                              {/if}
+                            </span>
+                            <span>{t('resDrawFull', lang)}</span>
+                          </button>
+                        {:else if hasIntegerKomiInRound}
+                          <span class="res-cb-jigo-spacer" aria-hidden="true"></span>
+                        {/if}
+                      </div>
                       <button
                         type="button"
                         class="more-btn"
@@ -1234,6 +1311,14 @@
                         {/if}
                         <span>···</span>
                       </button>
+                      {#if rematchInfo}
+                        <span
+                          class="rematch-chip"
+                          title={formatRematchTooltip(rematchInfo.previousRounds, lang)}
+                        >
+                          {formatRematchChip(rematchInfo.previousRounds, lang)}
+                        </span>
+                      {/if}
                     </div>
                   {/if}
                 </td>
@@ -1626,6 +1711,11 @@
     white-space: nowrap;
     width: 1%;
   }
+  .pairings-table th.col-actions-results,
+  .pairings-table td.col-actions-results {
+    text-align: left;
+    padding-right: 12px;
+  }
 
   .player-cell {
     display: inline-flex;
@@ -1849,6 +1939,79 @@
     color: #ffffff;
   }
 
+  .res-cb-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .res-cb {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 28px;
+    min-width: 45px;
+    padding: 0 8px 0 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.1s, border-color 0.1s;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .res-cb:focus:not(:focus-visible),
+  .more-btn:focus:not(:focus-visible) {
+    outline: none;
+  }
+  .res-cb:focus-visible,
+  .more-btn:focus-visible {
+    outline: 2px solid var(--win-accent);
+    outline-offset: 1px;
+  }
+  .res-cb-box {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    border: 1.5px solid #a1a1aa;
+    background: var(--surface);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: background-color 0.1s, border-color 0.1s;
+  }
+  .res-cb.checked {
+    background: var(--win-bg);
+    border-color: var(--win-border);
+    color: var(--ink);
+  }
+  .res-cb.checked .res-cb-box {
+    background: var(--win-accent);
+    border-color: var(--win-accent);
+  }
+  .res-cb-jigo {
+    min-width: 62px;
+  }
+  .res-cb-jigo.checked {
+    background: #f4f4f5;
+    border-color: #a1a1aa;
+    color: #3f3f46;
+  }
+  .res-cb-jigo.checked .res-cb-box {
+    background: #52525b;
+    border-color: #52525b;
+  }
+  .res-cb-jigo-spacer {
+    display: inline-block;
+    width: 62px;
+    flex-shrink: 0;
+  }
+
   .more-btn {
     height: 28px;
     padding: 0 8px;
@@ -1863,15 +2026,32 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-  }
-  .more-btn:hover {
-    background: var(--surface-subtle);
-    color: var(--ink);
+    -webkit-tap-highlight-color: transparent;
   }
   .more-btn.has-rare {
     background: var(--ink);
     border-color: var(--ink);
     color: #ffffff;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .res-cb:not(.checked):hover {
+      background: var(--surface-subtle);
+      border-color: #a1a1aa;
+    }
+    .res-cb:not(.checked):hover .res-cb-box {
+      border-color: #71717a;
+    }
+    .res-cb.checked:not(.res-cb-jigo):hover {
+      background: #e1ecf7;
+      border-color: #9bb8d8;
+    }
+    .res-cb-jigo.checked:hover {
+      border-color: #71717a;
+    }
+    .more-btn:not(.has-rare):hover {
+      background: var(--surface-subtle);
+      color: var(--ink);
+    }
   }
   .rare-badge {
     font-variant-numeric: tabular-nums;
@@ -2070,10 +2250,38 @@
       grid-row: 2;
       padding: 0;
     }
-    .pairings-table td.col-actions {
+    .pairings-table td.col-actions,
+    .pairings-table td.col-actions-results {
       grid-column: 3;
       grid-row: 1 / span 2;
       width: auto;
+      text-align: right;
+      padding-right: 0;
+    }
+    .published-row-actions {
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .res-cb-group {
+      gap: 4px;
+    }
+    .res-cb {
+      height: 30px;
+      min-width: 39px;
+      padding: 0 6px 0 5px;
+      gap: 4px;
+      font-size: 12px;
+    }
+    .res-cb-jigo {
+      min-width: 54px;
+    }
+    .res-cb-jigo-spacer {
+      display: none;
+    }
+    .more-btn {
+      height: 30px;
+      padding: 0 6px;
     }
     .player-cell {
       display: flex;
