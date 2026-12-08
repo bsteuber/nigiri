@@ -367,20 +367,93 @@ describe('pairRound (MacMahon & Swiss)', () => {
     expect([rLocked.games[1]!.whiteId, rLocked.games[1]!.blackId].sort()).toEqual(['p2', 'p3']);
   });
 
-  test('sparse band pruning matches dense quality on 200-player MacMahon tournament', () => {
+  test('sparse column generation matches exact complete-graph global optimum on large MacMahon and Swiss fields', () => {
     const rankCycle = ['5d', '4d', '3d', '2d', '1d', '1k', '2k', '4k', '6k', '8k', '10k', '12k', '15k', '18k'];
-    const ranks = Array.from({ length: 200 }, (_, i) => rankCycle[i % rankCycle.length]!);
-    const players = buildRoster(ranks);
-    const config = createTournamentConfig('classic-macmahon', { totalRounds: 3 });
+    const countries = ['DE', 'FR', 'PL', 'NL', 'CZ', 'UK'];
+    const clubs = ['Berl', 'Chem', 'Dres', 'Pari', 'Wars', 'Amst'];
+    const players: Player[] = Array.from({ length: 200 }, (_, i) => {
+      const rank = parseRank(rankCycle[i % rankCycle.length]!);
+      return {
+        id: `p${i + 1}`,
+        lastName: i % 5 === 0 ? `Fam${i % 25}` : `Last${String(i + 1).padStart(3, '0')}`,
+        firstName: `First${i + 1}`,
+        rank,
+        rating: rankToRating(rank) + ((i * 37) % 80) - 40,
+        country: i % 3 === 0 ? 'DE' : countries[i % countries.length]!,
+        club: i % 4 === 0 ? 'Berl' : clubs[i % clubs.length]!,
+        status: 'final',
+      };
+    });
 
-    const sparseR1 = pairRound(players, [], config, 1);
-    const denseR1 = pairRound(players, [], config, 1, { forceExactDense: true });
+    // Multi-round MacMahon (covers split_and_random R1-R2, split_and_slip R3, DUDD float compensation, geo/family, constraints)
+    const mmConfig = createTournamentConfig('egf-macmahon', {
+      totalRounds: 4,
+      macmahon: { mmFloor: -20, mmBar: 1, autoBar: false, supergroupEnabled: false },
+      geo: {
+        avoidSameGeo: 1e11,
+        preferMMSDiffRatherThanSameCountry: 1,
+        preferMMSDiffRatherThanSameClub: 3,
+        mainClubAdjustment: true,
+        mainClubDetectionThreshold: 0.2,
+        avoidSameFamily: true,
+      },
+    });
+    const constraints: PairConstraint[] = [
+      { playerA: 'p1', playerB: 'p2', kind: 'forbidden' },
+      { playerA: 'p3', playerB: 'p4', kind: 'unwanted' },
+    ];
+    const mmPrior: Game[] = [];
+    for (let r = 1; r <= 4; r++) {
+      const sparse = pairRound(players, mmPrior, mmConfig, r, { constraints });
+      const dense = pairRound(players, mmPrior, mmConfig, r, { constraints, forceExactDense: true });
 
-    expect(sparseR1.stats.usedSparseBand).toBe(true);
-    expect(denseR1.stats.usedSparseBand).toBe(false);
-    expect(sparseR1.games.length).toBe(100);
-    expect(denseR1.games.length).toBe(100);
-    expect(sparseR1.warnings.filter((w) => w.code === 'REMATCH')).toHaveLength(0);
+      expect(sparse.stats.usedSparseBand).toBe(true);
+      expect(dense.stats.usedSparseBand).toBe(false);
+      expect(sparse.games.length).toBe(100);
+      expect(sparse.stats.totalWeight).toBe(dense.stats.totalWeight);
+      expect(sparse.warnings.filter((w) => w.code === 'REMATCH')).toHaveLength(0);
+
+      for (const g of dense.games) {
+        if (g.blackId !== null) {
+          g.result = (g.table * 31 + r * 17) % 2 === 0 ? 'white' : 'black';
+        }
+      }
+      mmPrior.push(...dense.games);
+    }
+
+    // Multi-round German Swiss (covers split_and_slip R1-R2, split_and_fold R3, top/bottom DUDD)
+    const swissConfig = createTournamentConfig('swiss', { totalRounds: 3 });
+    const swissPrior: Game[] = [];
+    for (let r = 1; r <= 3; r++) {
+      const sparse = pairRound(players, swissPrior, swissConfig, r);
+      const dense = pairRound(players, swissPrior, swissConfig, r, { forceExactDense: true });
+      expect(sparse.stats.usedSparseBand).toBe(true);
+      expect(sparse.stats.totalWeight).toBe(dense.stats.totalWeight);
+      for (const g of dense.games) {
+        if (g.blackId !== null) {
+          g.result = (g.table * 19 + r * 13) % 2 === 0 ? 'white' : 'black';
+        }
+      }
+      swissPrior.push(...dense.games);
+    }
+
+    // Non-deterministic randomWeight uses order-independent seeded hash so sparse and dense match exact optimum
+    const randConfig = createTournamentConfig('egf-macmahon', {
+      totalRounds: 3,
+      base: {
+        nx1: 0.5,
+        dupWeight: 5e14,
+        randomWeight: 1e9,
+        deterministic: false,
+        colorBalanceWeight: 1e3,
+        unwantedPenalty: 5e11,
+      },
+      macmahon: { mmFloor: -20, mmBar: 1, autoBar: false, supergroupEnabled: false },
+    });
+    const sparseRand = pairRound(players, [], randConfig, 1, { randomSeed: 4242 });
+    const denseRand = pairRound(players, [], randConfig, 1, { randomSeed: 4242, forceExactDense: true });
+    expect(sparseRand.stats.usedSparseBand).toBe(true);
+    expect(sparseRand.stats.totalWeight).toBe(denseRand.stats.totalWeight);
   });
 
   test('bye selection avoids forcing a forbidden pair and locked-bye invariants are enforced', () => {

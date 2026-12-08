@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { solveMaxWeightMatching, type WeightedEdge } from '../src/engine/mwpm.ts';
+import { sharedBlossomDual, solveMaxWeightMatching, type WeightedEdge } from '../src/engine/mwpm.ts';
 
 /** Exact brute-force solver for n <= 12 to prove optimality of Edmonds MWPM. */
 function bruteForceMWPM(
@@ -216,5 +216,59 @@ describe('solveMaxWeightMatching (Edmonds Blossom)', () => {
     const res = solveMaxWeightMatching(40, edges, { maxCardinality: true });
     expect(res.pairs.length).toBe(20);
     expect(res.totalWeight).toBe(10);
+  });
+
+  test('exports verified exact LP duals (including positive nested blossoms) when includeDuals is true', () => {
+    const rand = mulberry32(998877);
+    let sawPositiveBlossom = false;
+
+    for (let trial = 0; trial < 150; trial++) {
+      const n = 4 + 2 * Math.floor(rand() * 5); // even 4..12
+      const edges: WeightedEdge[] = [];
+      for (let u = 0; u < n; u++) {
+        for (let v = u + 1; v < n; v++) {
+          if (rand() < 0.7 || (u + 1 === v && (u & 1) === 0)) {
+            edges.push({ u, v, weight: Math.floor((rand() - 0.3) * 100) });
+          }
+        }
+      }
+
+      const res = solveMaxWeightMatching(n, edges, { maxCardinality: true, includeDuals: true });
+      expect(res.pairs.length * 2).toBe(n);
+      expect(res.duals).toBeDefined();
+      const duals = res.duals!;
+      if (duals.hasPositiveBlossoms) sawPositiveBlossom = true;
+
+      // Every input edge must satisfy LP dual feasibility: y[u] + y[v] + sharedBlossomDual(u,v) >= 2*w
+      for (const e of edges) {
+        const slack =
+          duals.vertexDuals[e.u]! +
+          duals.vertexDuals[e.v]! +
+          sharedBlossomDual(duals, e.u, e.v) -
+          2 * Math.round(e.weight);
+        expect(slack).toBeGreaterThanOrEqual(0);
+      }
+
+      // Every matched edge must be tight (complementary slackness)
+      const weightByPair = new Map<string, number>();
+      for (const e of edges) {
+        const a = Math.min(e.u, e.v);
+        const b = Math.max(e.u, e.v);
+        const w = Math.round(e.weight);
+        const prev = weightByPair.get(`${a}:${b}`);
+        if (prev === undefined || w > prev) weightByPair.set(`${a}:${b}`, w);
+      }
+      for (const [u, v] of res.pairs) {
+        const w = weightByPair.get(`${u}:${v}`)!;
+        const slack =
+          duals.vertexDuals[u]! +
+          duals.vertexDuals[v]! +
+          sharedBlossomDual(duals, u, v) -
+          2 * w;
+        expect(slack).toBe(0);
+      }
+    }
+
+    expect(sawPositiveBlossom).toBe(true);
   });
 });

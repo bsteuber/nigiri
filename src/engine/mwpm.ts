@@ -22,6 +22,24 @@ export interface MatchingOptions {
    * When false, finds a maximum-weight matching of any cardinality.
    */
   maxCardinality?: boolean;
+  /**
+   * When true, attach verified exact LP duals (`MatchingResult.duals`) for perfect
+   * matchings so callers can perform exact dual pricing / column generation.
+   */
+  includeDuals?: boolean;
+}
+
+export interface MatchingDuals {
+  /** Verified exact integer vertex duals y_v (length n). */
+  vertexDuals: Float64Array;
+  /** True when at least one active odd blossom has strictly positive dual z_B > 0. */
+  hasPositiveBlossoms: boolean;
+  /** Top-level blossom id containing vertex v (length n). */
+  topBlossom: Int32Array;
+  /** Parent blossom id in the active blossom forest, or -1 for roots (length 2*n). */
+  blossomParent: Int32Array;
+  /** Verified exact integer blossom duals z_B >= 0 for active blossoms (length 2*n; 0 for inactive). */
+  blossomDuals: Float64Array;
 }
 
 export interface MatchingResult {
@@ -31,6 +49,40 @@ export interface MatchingResult {
   pairs: Array<[number, number]>;
   /** Sum of weights of matched edges. */
   totalWeight: number;
+  /**
+   * Verified exact LP dual solution (present only when `options.includeDuals` is true,
+   * a perfect matching was found, and the exact primal-dual optimality certificate passed).
+   */
+  duals?: MatchingDuals;
+}
+
+/**
+ * Sum of blossom duals z_B over all active odd blossoms B containing both u and v.
+ * Returns 0 immediately when u and v do not share a top-level blossom.
+ */
+export function sharedBlossomDual(duals: MatchingDuals, u: number, v: number): number {
+  if (!duals.hasPositiveBlossoms || duals.topBlossom[u] !== duals.topBlossom[v]) {
+    return 0;
+  }
+  const parent = duals.blossomParent;
+  const bDual = duals.blossomDuals;
+  let sum = 0;
+  let bu = parent[u]!;
+  while (bu !== -1) {
+    const db = bDual[bu]!;
+    if (db > 0) {
+      let bv = parent[v]!;
+      while (bv !== -1) {
+        if (bv === bu) {
+          sum += db;
+          break;
+        }
+        bv = parent[bv]!;
+      }
+    }
+    bu = parent[bu]!;
+  }
+  return sum;
 }
 
 function evenFloor(x: number): number {
@@ -53,6 +105,7 @@ export function solveMaxWeightMatching(
   options: MatchingOptions = {},
 ): MatchingResult {
   const maxCardinality = options.maxCardinality ?? true;
+  const includeDuals = options.includeDuals ?? false;
   const n = nodeCount;
 
   if (n <= 0 || rawEdges.length === 0) {
@@ -131,13 +184,13 @@ export function solveMaxWeightMatching(
   // Fast warm-start path for even-sized graphs seeking a perfect matching:
   // Accepted ONLY when a perfect matching is found AND passes an O(E) exact LP optimality certificate.
   if (maxCardinality && n % 2 === 0) {
-    const fast = runEdmondsNumber(n, m, endpoint, edgeWeight, adjOffset, adjEnd, true, true);
+    const fast = runEdmondsNumber(n, m, endpoint, edgeWeight, adjOffset, adjEnd, true, true, includeDuals);
     if (fast !== null && fast.pairs.length * 2 === n) {
       return fast;
     }
   }
 
-  const cold = runEdmondsNumber(n, m, endpoint, edgeWeight, adjOffset, adjEnd, maxCardinality, false);
+  const cold = runEdmondsNumber(n, m, endpoint, edgeWeight, adjOffset, adjEnd, maxCardinality, false, includeDuals);
   if (cold !== null) return cold;
 
   return runEdmondsBigInt(n, m, endpoint, edgeWeight, adjOffset, adjEnd, maxCardinality);
@@ -157,6 +210,7 @@ function runEdmondsNumber(
   adjEnd: Int32Array,
   maxCardinality: boolean,
   useWarmStart: boolean,
+  includeDuals: boolean,
 ): MatchingResult | null {
   const mateEnd = new Int32Array(n).fill(-1);
   const dualvar = new Float64Array(2 * n);
@@ -892,14 +946,16 @@ function runEdmondsNumber(
     }
   }
 
-  // Complete O(V + E * depth) exact LP optimality certificate on warm-start perfect matchings:
+  // Complete O(V + E * depth) exact LP optimality certificate on warm-start perfect matchings
+  // (and whenever exact LP duals are requested for column generation / pricing):
   // Verifies:
   // 1. All vertex & active blossom duals are exact safe integers, and blossom duals >= 0.
   // 2. Every positive-dual blossom (top-level or nested) is odd and full.
   // 3. Exact primal-dual equality: 2 * totalWeight === sum(dualvar[v]) + sum((|B|-1)/2 * dualvar[B]).
   // 4. Dual feasibility on EVERY edge (including edges inside nested blossoms):
   //    dualvar[u] + dualvar[v] + sum_{B contains both u and v} dualvar[B] - 2 * w(u, v) >= 0.
-  if (useWarmStart && pairs.length * 2 === n) {
+  let duals: MatchingDuals | undefined;
+  if ((useWarmStart || includeDuals) && pairs.length * 2 === n) {
     let dualSumBig = 0n;
     for (let v = 0; v < n; v++) {
       if (!Number.isSafeInteger(dualvar[v]!)) return null;
@@ -925,6 +981,8 @@ function runEdmondsNumber(
           if (internalMatched !== leaves.length - 1) return null;
           dualSumBig += BigInt((leaves.length - 1) / 2) * BigInt(db);
         }
+      } else {
+        dualvar[b] = 0;
       }
     }
 
@@ -954,9 +1012,28 @@ function runEdmondsNumber(
       }
       if (edgeSlack < 0n) return null;
     }
+
+    if (includeDuals) {
+      const vertexDuals = dualvar.slice(0, n);
+      const blossomDuals = new Float64Array(2 * n);
+      if (hasPositiveBlossoms) {
+        for (let b = n; b < 2 * n; b++) {
+          blossomDuals[b] = dualvar[b]!;
+        }
+      }
+      duals = {
+        vertexDuals,
+        hasPositiveBlossoms,
+        topBlossom: inblossom,
+        blossomParent: blossomparent,
+        blossomDuals,
+      };
+    }
   }
 
-  return { mate, pairs, totalWeight: Number(totalWeightBig) };
+  return duals !== undefined
+    ? { mate, pairs, totalWeight: Number(totalWeightBig), duals }
+    : { mate, pairs, totalWeight: Number(totalWeightBig) };
 }
 
 /**
