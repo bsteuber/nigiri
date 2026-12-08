@@ -5,6 +5,8 @@ export const SESSION_COOKIE_NAME = 'nigiri_session';
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 export const MIN_PASSWORD_LENGTH = 10;
 export const MAX_PASSWORD_LENGTH = 256;
+// Generous DoS cap on login so legacy >256-char passwords still authenticate while blocking huge payloads
+const MAX_LOGIN_PASSWORD_LENGTH = 4096;
 
 // Prevent concurrent requests for the same single-use token from queueing redundant Argon2 hashes
 const inFlightInviteTokenHashes = new Set<string>();
@@ -672,7 +674,7 @@ export async function loginWithPassword(
   emailRaw: string,
   password: string,
 ): Promise<{ user: AuthUser; sessionToken: string } | null> {
-  if (password.length > MAX_PASSWORD_LENGTH) {
+  if (password.length > MAX_LOGIN_PASSWORD_LENGTH) {
     await verifyPassword(password.slice(0, MAX_PASSWORD_LENGTH), await getDummyHash());
     return null;
   }

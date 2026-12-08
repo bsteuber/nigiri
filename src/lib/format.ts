@@ -21,9 +21,11 @@ interface ParsedIsoDate {
   day: number;
 }
 
-function parseIsoDate(raw: string | undefined | null): ParsedIsoDate | null {
-  if (!raw) return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+export function parseIsoDate(raw: unknown): ParsedIsoDate | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
   if (!m) return null;
   const year = Number(m[1]);
   const month = Number(m[2]);
@@ -64,12 +66,12 @@ export function formatScore(n: number, lang: Lang): string {
  * - EN: `20 Feb 2027`, `20–21 Feb 2027`, `30 Jan–1 Feb 2027`, `31 Dec 2026–2 Jan 2027`
  */
 export function formatDateRange(
-  startDate: string | undefined | null,
-  endDate: string | undefined | null,
+  startDate: unknown,
+  endDate: unknown,
   lang: Lang,
 ): string {
-  const sTrim = startDate?.trim() ?? '';
-  const eTrim = endDate?.trim() ?? '';
+  const sTrim = typeof startDate === 'string' ? startDate.trim() : '';
+  const eTrim = typeof endDate === 'string' ? endDate.trim() : '';
   if (!sTrim && !eTrim) return '';
 
   const formatSingle = (raw: string): string => {

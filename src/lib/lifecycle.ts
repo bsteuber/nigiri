@@ -1,10 +1,10 @@
 import type { GameResult } from '../engine/types.ts';
+import { parseIsoDate } from './format.ts';
 
 export type TournamentLifecycleStatus = 'setup' | 'in_progress' | 'finished';
 
 export const PAST_IDLE_DAYS = 7;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface RoundLike {
   roundNumber: number;
@@ -35,11 +35,9 @@ export function isPastCompletedRound(round: RoundLike, maxRound: number): boolea
 }
 
 function parseEndOfDateUtcMs(dateStr: unknown): number | null {
-  if (typeof dateStr !== 'string') return null;
-  const trimmed = dateStr.trim();
-  if (!ISO_DATE_RE.test(trimmed)) return null;
-  const ms = Date.parse(`${trimmed}T23:59:59.999Z`);
-  return Number.isFinite(ms) ? ms : null;
+  const parsed = parseIsoDate(dateStr);
+  if (!parsed) return null;
+  return Date.UTC(parsed.year, parsed.month - 1, parsed.day, 23, 59, 59, 999);
 }
 
 export function getTournamentLifecycleStatus(

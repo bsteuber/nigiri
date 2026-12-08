@@ -225,6 +225,7 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
   });
 
   let flushing = false;
+  let isPaused = false;
   const lockName = `nigiri-offline-${slug}`;
   const latestConflicts = new Map<string, SyncConflict>();
   const deletedConflictIds = new Set<string>();
@@ -355,7 +356,7 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
   }
 
   async function flush(): Promise<void> {
-    if (flushing) return;
+    if (flushing || isPaused) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       state.update((s) => ({ ...s, online: false }));
       return;
@@ -365,8 +366,9 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
     let shouldReflush = false;
     try {
       await withCrossTabLock(lockName, async () => {
+        if (isPaused) return;
         const items = await idbGetMutations(slug);
-        if (items.length === 0) {
+        if (items.length === 0 || isPaused) {
           await refreshCount();
           return;
         }
@@ -375,6 +377,7 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
         let anyChanged = false;
 
         for (const item of items) {
+          if (isPaused) break;
           const sentRevision = item.editRevision;
           try {
             const res = await fetch(item.url, {
@@ -451,7 +454,7 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
       state.update((s) => ({ ...s, syncing: false }));
     }
 
-    if (shouldReflush && (typeof navigator === 'undefined' || navigator.onLine)) {
+    if (!isPaused && shouldReflush && (typeof navigator === 'undefined' || navigator.onLine)) {
       void flush();
     }
   }
@@ -646,30 +649,38 @@ export function createOfflineQueue(slug: string, onSynced: () => Promise<void> |
   }
 
   function start(options?: { paused?: boolean }): () => void {
-    const paused = options?.paused === true;
+    isPaused = options?.paused === true;
+    let stopped = false;
     void refreshCount().then(() => {
-      if (!paused && typeof navigator !== 'undefined' && navigator.onLine) {
+      if (!stopped && !isPaused && typeof navigator !== 'undefined' && navigator.onLine) {
         void flush();
       }
     });
 
-    if (typeof window === 'undefined') return () => {};
+    if (typeof window === 'undefined') {
+      return () => {
+        stopped = true;
+        isPaused = true;
+      };
+    }
     const onOnline = () => {
       state.update((s) => ({ ...s, online: true }));
-      if (!paused) void flush();
+      if (!stopped && !isPaused) void flush();
     };
     const onOffline = () => {
       state.update((s) => ({ ...s, online: false }));
     };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
-    const interval = paused
+    const interval = isPaused
       ? null
       : window.setInterval(() => {
-          if (navigator.onLine) void flush();
+          if (!stopped && !isPaused && navigator.onLine) void flush();
         }, 15_000);
 
     return () => {
+      stopped = true;
+      isPaused = true;
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       if (interval !== null) window.clearInterval(interval);

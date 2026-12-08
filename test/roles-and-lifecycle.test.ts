@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { parseCreateInviteArgs } from '../scripts/create-invite.ts';
 import { parsePasswordResetArgs } from '../scripts/create-password-reset.ts';
+import { formatDateRange } from '../src/lib/format.ts';
 import {
   getTdStateLifecycleStatus,
   getTournamentLifecycleStatus,
@@ -18,6 +19,7 @@ import {
   getPasswordResetByToken,
   getSessionUser,
   getTournamentRole,
+  hashPassword,
   hashToken,
   listPendingCoTdInvites,
   loginWithPassword,
@@ -160,6 +162,22 @@ describe('Derived tournament & round lifecycle', () => {
       ),
     ).toBe('in_progress');
 
+    // Impossible calendar dates like 2026-02-30 are rejected rather than normalized
+    expect(
+      getTournamentLifecycleStatus(
+        {
+          totalRounds: 5,
+          publishedRoundCount: 1,
+          publishedGameCount: 4,
+          unknownPublishedGames: 1,
+          endDate: '2026-02-30',
+          updatedAt: '2025-01-01T00:00:00.000Z',
+        },
+        baseNow,
+      ),
+    ).toBe('in_progress');
+    expect(formatDateRange(20260620, null, 'en')).toBe('');
+
     // Open draft round prevents finished status even if publishedRoundCount >= totalRounds
     expect(
       getTournamentLifecycleStatus(
@@ -256,6 +274,11 @@ describe('Derived tournament & round lifecycle', () => {
           config: { endDate: 20260620 as unknown as string },
         }),
       ).toThrow(/date/i);
+      expect(() =>
+        updateTournamentSettings(db, getTournamentById(db, t.id)!, user, {
+          config: { endDate: '2026-02-30' },
+        }),
+      ).toThrow(/date/i);
       expectAgree('in_progress');
 
       publishRound(db, getTournamentById(db, t.id)!, 2, user, {
@@ -269,6 +292,13 @@ describe('Derived tournament & round lifecycle', () => {
         expectedVersion: r2.games[0]!.version,
       });
       expectAgree('finished');
+
+      // Stale TournamentRow with higher totalRounds cannot generate an extra round after totalRounds is lowered
+      const staleWithMoreRounds = {
+        ...getTournamentById(db, t.id)!,
+        config: { ...getTournamentById(db, t.id)!.config, totalRounds: 5 },
+      };
+      expect(() => generateDraftRound(db, staleWithMoreRounds, user)).toThrow(/configured for 2 rounds/);
 
       // Deleting a tournament with published rounds requires confirmSlug
       expect(() => deleteTournament(db, getTournamentById(db, t.id)!, user)).toThrow(
@@ -358,6 +388,11 @@ describe('Per-tournament roles (owner vs td) and tenant isolation', () => {
       expect(canAccessTournament(db, t.id, owner)).toBe(false);
       expect(canAccessTournament(db, t.id, coTd)).toBe(true);
 
+      // After removal, stale TournamentRow handles cannot write players or rounds
+      expect(() =>
+        addPlayer(db, t, owner, { lastName: 'Ghost', firstName: 'G', rank: 0, status: 'final' }),
+      ).toThrow(ServiceError);
+
       // Now coTd is sole owner and can delete the tournament
       deleteTournament(db, t, coTd);
       expect(listTournamentsForUser(db, coTd)).toEqual([]);
@@ -406,9 +441,17 @@ describe('CLI password reset & schema v3 -> v4 migration', () => {
       expect(getPasswordResetByToken(db, rst1.token)).toBeNull();
       expect(getPasswordResetByToken(db, rst2.token)).toBeNull();
 
-      // Old password fails, new password succeeds, and overly long passwords are rejected
+      // Old password fails, new password succeeds, legacy >256-char password still authenticates, huge DoS payload rejected
       expect(await loginWithPassword(db, user.email, 'old-password-1234')).toBeNull();
-      expect(await loginWithPassword(db, user.email, 'x'.repeat(300))).toBeNull();
+      expect(await loginWithPassword(db, user.email, 'x'.repeat(5000))).toBeNull();
+      const legacyLongPw = 'L'.repeat(300);
+      const legacyLongHash = await hashPassword(legacyLongPw);
+      db.query(
+        `INSERT INTO users (id, email, name, password_hash, created_at) VALUES ('usr_longpw', 'longpw@example.org', 'Long PW', ?, '2026-01-01T00:00:00Z')`,
+      ).run(legacyLongHash);
+      expect((await loginWithPassword(db, 'longpw@example.org', legacyLongPw))?.user.id).toBe(
+        'usr_longpw',
+      );
       const loginOk = await loginWithPassword(db, user.email, 'new-strong-password-5678');
       expect(loginOk?.user.id).toBe(user.id);
 

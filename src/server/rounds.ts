@@ -8,6 +8,8 @@ import type { AuthUser } from './auth.ts';
 import { logAudit, nowIso, randomId } from './db.ts';
 import { publicSseHub } from './sse.ts';
 import {
+  assertTournamentDirector,
+  getTournamentById,
   listPairConstraints,
   listPlayers,
   listRoundsWithGames,
@@ -218,6 +220,36 @@ export function generateDraftRound(
   const now = nowIso();
   const drawId = randomId('drw');
   const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
+    const freshTournament = getTournamentById(db, tournament.id);
+    if (!freshTournament) {
+      throw new ServiceError(404, 'not_found', 'Tournament not found');
+    }
+    const freshRounds = listRoundsWithGames(db, tournament.id);
+    const freshDraft = freshRounds.find((r) => r.status === 'draft');
+    if (freshDraft) {
+      throw new ServiceError(
+        409,
+        'draft_exists',
+        `Round ${freshDraft.roundNumber} is still in draft. Publish or undo it before pairing the next round.`,
+      );
+    }
+    const freshNextRound = freshRounds.reduce((m, r) => Math.max(m, r.roundNumber), 0) + 1;
+    if (freshNextRound !== nextRound) {
+      throw new ServiceError(
+        409,
+        'round_conflict',
+        'Rounds changed concurrently while generating pairings. Please try again.',
+      );
+    }
+    if (freshNextRound > freshTournament.config.totalRounds) {
+      throw new ServiceError(
+        400,
+        'max_rounds_reached',
+        `Tournament is configured for ${freshTournament.config.totalRounds} rounds.`,
+      );
+    }
+
     db.query(
       `INSERT INTO rounds (tournament_id, round_number, draw_id, version, status, warnings_json, stats_json, published_at, created_at, updated_at)
        VALUES (?, ?, ?, 1, 'draft', ?, ?, NULL, ?, ?)`,
@@ -276,7 +308,7 @@ export function generateDraftRound(
     });
   });
 
-  tx();
+  tx.immediate();
   return getRound(db, tournament.id, nextRound)!;
 }
 
@@ -295,6 +327,7 @@ export function publishRound(
   let actuallyPublished = false;
 
   const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
     const rounds = listRoundsWithGames(db, tournament.id);
     const target = rounds.find((r) => r.roundNumber === roundNumber);
     if (!target) {
@@ -346,7 +379,7 @@ export function publishRound(
     actuallyPublished = true;
   });
 
-  tx();
+  tx.immediate();
   if (actuallyPublished) {
     publicSseHub.broadcast(tournament.slug, 'round_published', nextPublishedRound);
   }
@@ -368,6 +401,7 @@ export function undoRound(
   let newPublishedRound = 0;
 
   const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
     const rounds = listRoundsWithGames(db, tournament.id);
     const maxRound = rounds.reduce((m, r) => Math.max(m, r.roundNumber), 0);
     const target = rounds.find((r) => r.roundNumber === roundNumber);
@@ -418,7 +452,7 @@ export function undoRound(
     });
   });
 
-  tx();
+  tx.immediate();
 
   if (wasPublished) {
     publicSseHub.broadcast(tournament.slug, 'round_published', newPublishedRound);
@@ -446,6 +480,7 @@ export function repairUnlockedGames(
   const now = nowIso();
 
   const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
     const rounds = listRoundsWithGames(db, tournament.id);
     const target = rounds.find((r) => r.roundNumber === roundNumber);
     if (!target) {
@@ -595,7 +630,7 @@ export function repairUnlockedGames(
     });
   });
 
-  tx();
+  tx.immediate();
   return getRound(db, tournament.id, roundNumber)!;
 }
 
@@ -622,6 +657,7 @@ export function swapDraftPlayers(
   const now = nowIso();
 
   const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
     const rounds = listRoundsWithGames(db, tournament.id);
     const target = rounds.find((r) => r.roundNumber === roundNumber);
     if (!target) {
@@ -842,7 +878,7 @@ export function swapDraftPlayers(
     });
   });
 
-  tx();
+  tx.immediate();
   return getRound(db, tournament.id, roundNumber)!;
 }
 
@@ -933,6 +969,7 @@ export function updateGame(
   const now = nowIso();
 
   const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
     const res = db
       .query(
         `UPDATE games
@@ -988,7 +1025,7 @@ export function updateGame(
     });
   });
 
-  tx();
+  tx.immediate();
 
   if (roundRow.status === 'published' && patch.result !== undefined) {
     publicSseHub.broadcast(tournament.slug, 'result_updated', tournament.publishedRound);

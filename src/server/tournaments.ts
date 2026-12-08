@@ -28,6 +28,7 @@ import {
   getTournamentLifecycleStatus,
   type TournamentLifecycleStatus,
 } from '../lib/lifecycle.ts';
+import { parseIsoDate } from '../lib/format.ts';
 import { logAudit, nowIso, randomId } from './db.ts';
 import { getEgdStatus, matchEgdPlayer, normalizeEgdToken } from './egd.ts';
 import { publicSseHub } from './sse.ts';
@@ -172,6 +173,8 @@ function mapTournamentRow(row: RawTournamentDb): TournamentRow {
   const rawHandicap = rawConfig.handicap ?? ({} as TournamentConfig['handicap']);
   const config: TournamentConfig = {
     ...rawConfig,
+    startDate: typeof rawConfig.startDate === 'string' ? rawConfig.startDate : '',
+    endDate: typeof rawConfig.endDate === 'string' ? rawConfig.endDate : '',
     handicap: {
       ...rawHandicap,
       evenKomi: parseStoredKomi(rawHandicap.evenKomi) ?? 6.5,
@@ -297,6 +300,18 @@ export function requireTournamentAccess(
   return tournament;
 }
 
+export function assertTournamentDirector(
+  db: Database,
+  tournamentId: string,
+  userId: string,
+): TournamentRole {
+  const role = getTournamentRole(db, tournamentId, userId);
+  if (!role) {
+    throw new ServiceError(403, 'forbidden', 'You do not have director access to this tournament');
+  }
+  return role;
+}
+
 export function requireTournamentOwner(
   db: Database,
   slug: string,
@@ -417,8 +432,6 @@ function sanitizePublicResultsUrl(raw: unknown): string | undefined {
   return serialized;
 }
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
 function sanitizeIsoDate(raw: unknown, fieldName: string): string {
   if (raw === undefined || raw === null) return '';
   if (typeof raw !== 'string') {
@@ -426,7 +439,7 @@ function sanitizeIsoDate(raw: unknown, fieldName: string): string {
   }
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (!ISO_DATE_RE.test(trimmed) || !Number.isFinite(Date.parse(`${trimmed}T00:00:00.000Z`))) {
+  if (!parseIsoDate(trimmed)) {
     throw new ServiceError(400, 'invalid_date', `${fieldName} must be a valid YYYY-MM-DD date`);
   }
   return trimmed;
@@ -545,7 +558,7 @@ export function createTournament(
 
     logAudit(db, id, user.id, 'tournament_created', { slug, preset, name: config.name });
   });
-  tx();
+  tx.immediate();
 
   return getTournamentById(db, id)!;
 }
@@ -680,7 +693,7 @@ export function updateTournamentSettings(
     });
   });
 
-  tx();
+  tx.immediate();
   publicSseHub.broadcast(updatedSlug, 'tournament_updated', updatedPublishedRound);
   return getTournamentById(db, tournament.id)!;
 }
@@ -810,42 +823,49 @@ export function addPlayer(
   const id = randomId('pl');
   const now = nowIso();
 
-  db.query(
-    `INSERT INTO players
-      (id, tournament_id, last_name, first_name, rank, rating, country, club, egd_pin, status,
-       mm_adjust, supergroup, participating_rounds_json, previous_order, version, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-  ).run(
-    id,
-    tournament.id,
-    lastName,
-    firstName,
-    rank,
-    rating,
-    country,
-    club,
-    egdPin,
-    status,
-    mmAdjust,
-    supergroup,
-    partRounds !== undefined ? JSON.stringify(partRounds) : null,
-    previousOrder,
-    now,
-    now,
-  );
+  const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
+    db.query(
+      `INSERT INTO players
+        (id, tournament_id, last_name, first_name, rank, rating, country, club, egd_pin, status,
+         mm_adjust, supergroup, participating_rounds_json, previous_order, version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    ).run(
+      id,
+      tournament.id,
+      lastName,
+      firstName,
+      rank,
+      rating,
+      country,
+      club,
+      egdPin,
+      status,
+      mmAdjust,
+      supergroup,
+      partRounds !== undefined ? JSON.stringify(partRounds) : null,
+      previousOrder,
+      now,
+      now,
+    );
 
-  logAudit(db, tournament.id, user.id, 'player_added', {
-    playerId: id,
-    name: `${lastName} ${firstName}`.trim(),
-    status,
+    logAudit(db, tournament.id, user.id, 'player_added', {
+      playerId: id,
+      name: `${lastName} ${firstName}`.trim(),
+      status,
+    });
+
+    if (status === 'final') {
+      db.query('UPDATE tournaments SET public_updated_at = ?, updated_at = ? WHERE id = ?').run(
+        now,
+        now,
+        tournament.id,
+      );
+    }
   });
+  tx.immediate();
 
   if (status === 'final') {
-    db.query('UPDATE tournaments SET public_updated_at = ?, updated_at = ? WHERE id = ?').run(
-      now,
-      now,
-      tournament.id,
-    );
     publicSseHub.broadcast(tournament.slug, 'players_updated', tournament.publishedRound);
   }
 
@@ -959,54 +979,61 @@ export function updatePlayer(
       : (existing.previousOrder ?? null);
 
   const now = nowIso();
-  const res = db
-    .query(
-      `UPDATE players
-       SET last_name = ?, first_name = ?, rank = ?, rating = ?, country = ?, club = ?, egd_pin = ?,
-           status = ?, mm_adjust = ?, supergroup = ?, participating_rounds_json = ?, previous_order = ?,
-           version = version + 1, updated_at = ?
-       WHERE tournament_id = ? AND id = ? AND version = ?`,
-    )
-    .run(
-      lastName,
-      firstName,
-      rank,
-      rating,
-      country,
-      club,
-      egdPin,
-      status,
-      mmAdjust,
-      supergroup,
-      partRoundsJson,
-      previousOrder,
-      now,
-      tournament.id,
+  const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
+    const res = db
+      .query(
+        `UPDATE players
+         SET last_name = ?, first_name = ?, rank = ?, rating = ?, country = ?, club = ?, egd_pin = ?,
+             status = ?, mm_adjust = ?, supergroup = ?, participating_rounds_json = ?, previous_order = ?,
+             version = version + 1, updated_at = ?
+         WHERE tournament_id = ? AND id = ? AND version = ?`,
+      )
+      .run(
+        lastName,
+        firstName,
+        rank,
+        rating,
+        country,
+        club,
+        egdPin,
+        status,
+        mmAdjust,
+        supergroup,
+        partRoundsJson,
+        previousOrder,
+        now,
+        tournament.id,
+        playerId,
+        existing.version,
+      );
+
+    if (res.changes !== 1) {
+      const fresh = getPlayerById(db, tournament.id, playerId);
+      throw new ServiceError(
+        409,
+        'version_conflict',
+        'Player record was modified concurrently',
+        { currentPlayer: fresh },
+      );
+    }
+
+    logAudit(db, tournament.id, user.id, 'player_updated', {
       playerId,
-      existing.version,
-    );
+      statusChanged: existing.status !== status ? `${existing.status}->${status}` : undefined,
+    });
 
-  if (res.changes !== 1) {
-    const fresh = getPlayerById(db, tournament.id, playerId);
-    throw new ServiceError(
-      409,
-      'version_conflict',
-      'Player record was modified concurrently',
-      { currentPlayer: fresh },
-    );
-  }
-
-  logAudit(db, tournament.id, user.id, 'player_updated', {
-    playerId,
-    statusChanged: existing.status !== status ? `${existing.status}->${status}` : undefined,
+    if (existing.status === 'final' || status === 'final') {
+      db.query('UPDATE tournaments SET public_updated_at = ?, updated_at = ? WHERE id = ?').run(
+        now,
+        now,
+        tournament.id,
+      );
+    }
   });
+  tx.immediate();
 
   if (existing.status === 'final' || status === 'final') {
-    db.query('UPDATE tournaments SET public_updated_at = ?, updated_at = ? WHERE id = ?').run(
-      now,
-      now,
-      tournament.id,
-    );
     publicSseHub.broadcast(tournament.slug, 'players_updated', tournament.publishedRound);
   }
 
@@ -1019,36 +1046,45 @@ export function deletePlayer(
   playerId: string,
   user: AuthUser,
 ): void {
-  const existing = getPlayerById(db, tournament.id, playerId);
-  if (!existing) {
-    throw new ServiceError(404, 'not_found', 'Player not found');
-  }
-  const hasGames = db
-    .query<{ c: number }, [string, string, string]>(
-      'SELECT COUNT(*) AS c FROM games WHERE tournament_id = ? AND (white_id = ? OR black_id = ?)',
-    )
-    .get(tournament.id, playerId, playerId);
-  if ((hasGames?.c ?? 0) > 0) {
-    throw new ServiceError(
-      409,
-      'player_has_games',
-      'Cannot delete a player who already has games. Mark them absent for remaining rounds instead.',
-    );
-  }
+  let wasFinal = false;
+  const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
+    const existing = getPlayerById(db, tournament.id, playerId);
+    if (!existing) {
+      throw new ServiceError(404, 'not_found', 'Player not found');
+    }
+    const hasGames = db
+      .query<{ c: number }, [string, string, string]>(
+        'SELECT COUNT(*) AS c FROM games WHERE tournament_id = ? AND (white_id = ? OR black_id = ?)',
+      )
+      .get(tournament.id, playerId, playerId);
+    if ((hasGames?.c ?? 0) > 0) {
+      throw new ServiceError(
+        409,
+        'player_has_games',
+        'Cannot delete a player who already has games. Mark them absent for remaining rounds instead.',
+      );
+    }
 
-  db.query('DELETE FROM players WHERE tournament_id = ? AND id = ?').run(tournament.id, playerId);
-  logAudit(db, tournament.id, user.id, 'player_deleted', {
-    playerId,
-    name: `${existing.lastName} ${existing.firstName}`.trim(),
+    db.query('DELETE FROM players WHERE tournament_id = ? AND id = ?').run(tournament.id, playerId);
+    logAudit(db, tournament.id, user.id, 'player_deleted', {
+      playerId,
+      name: `${existing.lastName} ${existing.firstName}`.trim(),
+    });
+
+    if (existing.status === 'final') {
+      wasFinal = true;
+      const now = nowIso();
+      db.query('UPDATE tournaments SET public_updated_at = ?, updated_at = ? WHERE id = ?').run(
+        now,
+        now,
+        tournament.id,
+      );
+    }
   });
+  tx.immediate();
 
-  if (existing.status === 'final') {
-    const now = nowIso();
-    db.query('UPDATE tournaments SET public_updated_at = ?, updated_at = ? WHERE id = ?').run(
-      now,
-      now,
-      tournament.id,
-    );
+  if (wasFinal) {
     publicSseHub.broadcast(tournament.slug, 'players_updated', tournament.publishedRound);
   }
 }
@@ -1091,6 +1127,7 @@ export function importCsvIntoTournament(
   const now = nowIso();
 
   const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
     const stmt = db.prepare(
       `INSERT INTO players
         (id, tournament_id, last_name, first_name, rank, rating, country, club, egd_pin, status,
@@ -1188,7 +1225,7 @@ export function importCsvIntoTournament(
     });
   });
 
-  tx();
+  tx.immediate();
 
   if (anyFinalImported) {
     publicSseHub.broadcast(tournament.slug, 'players_updated', tournament.publishedRound);
@@ -1352,6 +1389,7 @@ export function importXmlIntoTournament(
   let anyPublicChange = existingRounds > 0 || existingPlayers > 0 || configChanged;
 
   const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
     db.query('DELETE FROM games WHERE tournament_id = ?').run(tournament.id);
     db.query('DELETE FROM rounds WHERE tournament_id = ?').run(tournament.id);
     db.query('DELETE FROM pair_constraints WHERE tournament_id = ?').run(tournament.id);
@@ -1509,7 +1547,7 @@ export function importXmlIntoTournament(
     });
   });
 
-  tx();
+  tx.immediate();
   if (anyPublicChange) {
     publicSseHub.broadcast(tournament.slug, 'tournament_updated', publishedRound);
   }
@@ -1563,13 +1601,17 @@ export function addPairConstraint(
   const id = randomId('con');
   const now = nowIso();
 
-  db.query(
-    `INSERT INTO pair_constraints (id, tournament_id, player_a, player_b, kind, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(tournament_id, player_a, player_b) DO UPDATE SET kind = excluded.kind`,
-  ).run(id, tournament.id, a, b, kind, now);
+  const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
+    db.query(
+      `INSERT INTO pair_constraints (id, tournament_id, player_a, player_b, kind, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(tournament_id, player_a, player_b) DO UPDATE SET kind = excluded.kind`,
+    ).run(id, tournament.id, a, b, kind, now);
 
-  logAudit(db, tournament.id, user.id, 'constraint_set', { playerA: a, playerB: b, kind });
+    logAudit(db, tournament.id, user.id, 'constraint_set', { playerA: a, playerB: b, kind });
+  });
+  tx.immediate();
 
   const saved = db
     .query<
@@ -1593,13 +1635,17 @@ export function deletePairConstraint(
   constraintId: string,
   user: AuthUser,
 ): void {
-  const res = db
-    .query('DELETE FROM pair_constraints WHERE tournament_id = ? AND id = ?')
-    .run(tournament.id, constraintId);
-  if (res.changes === 0) {
-    throw new ServiceError(404, 'not_found', 'Pair constraint not found');
-  }
-  logAudit(db, tournament.id, user.id, 'constraint_deleted', { constraintId });
+  const tx = db.transaction(() => {
+    assertTournamentDirector(db, tournament.id, user.id);
+    const res = db
+      .query('DELETE FROM pair_constraints WHERE tournament_id = ? AND id = ?')
+      .run(tournament.id, constraintId);
+    if (res.changes === 0) {
+      throw new ServiceError(404, 'not_found', 'Pair constraint not found');
+    }
+    logAudit(db, tournament.id, user.id, 'constraint_deleted', { constraintId });
+  });
+  tx.immediate();
 }
 
 export function listRoundsWithGames(db: Database, tournamentId: string): StoredRound[] {
