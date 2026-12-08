@@ -24,7 +24,12 @@
       tdState.tournament.config.main.seedSystem2 !== 'split_and_fold',
   );
   const storedPresetMatchesSystem = $derived(
-    (tdState.tournament.preset === 'swiss') === (storedSystem === 'swiss'),
+    tdState.tournament.preset === 'swiss'
+      ? storedSystem === 'swiss'
+      : storedSystem === 'macmahon' &&
+          (tdState.tournament.preset === 'egf-macmahon'
+            ? tdState.tournament.config.main.roundDownScore
+            : !tdState.tournament.config.main.roundDownScore),
   );
 
   let preset = $state<PresetId>('egf-macmahon');

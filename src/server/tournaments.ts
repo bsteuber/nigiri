@@ -1388,7 +1388,7 @@ export function importXmlIntoTournament(
     const nextPreset: PresetId = options.importConfig
       ? nextConfig.system === 'swiss'
         ? 'swiss'
-        : nextConfig.placementCriteria[0] === 'SCOREX'
+        : !nextConfig.main.roundDownScore || nextConfig.placementCriteria[0] === 'SCOREX'
           ? 'classic-macmahon'
           : 'egf-macmahon'
       : tournament.preset;

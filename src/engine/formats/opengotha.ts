@@ -477,9 +477,13 @@ export function importOpenGothaXml(xml: string): OpenGothaImportResult {
   if (
     isSwiss &&
     pairingMatch &&
-    (config.main.seedSystem2 !== 'split_and_fold' ||
-      config.main.drawUpDownUpperMode !== 'top' ||
-      config.main.drawUpDownLowerMode !== 'bottom')
+    !(
+      config.main.seedSystem1 === 'split_and_slip' &&
+      config.main.seedSystem2 === 'split_and_fold' &&
+      config.main.drawUpDownUpperMode === 'top' &&
+      config.main.drawUpDownLowerMode === 'bottom' &&
+      config.main.additionalPlacementCritSystem1 === 'PREV'
+    )
   ) {
     config.main.drawUpDownUpperModeSystem1 = undefined;
     config.main.drawUpDownLowerModeSystem1 = undefined;

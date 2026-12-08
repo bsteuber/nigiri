@@ -254,6 +254,19 @@ describe('OpenGotha XML roundtrip', () => {
     expect(legacyBackup.config.main.seedSystem1ByMainScoreOnly).toBe(false);
     expect(legacyBackup.warnings.some((w) => w.includes('previousOrder'))).toBe(true);
 
+    // Non-German Swiss XML with SPLITANDRANDOM + SPLITANDFOLD + TOP/BOT must also clear German-Swiss R1-2 overrides
+    const customSwissXml = legacySwissParamsXml
+      .replace('paiMaSeedSystem1="SPLITANDSLIP"', 'paiMaSeedSystem1="SPLITANDRANDOM"')
+      .replace('paiMaSeedSystem2="SPLITANDSLIP"', 'paiMaSeedSystem2="SPLITANDFOLD"')
+      .replace('paiMaDUDDUpperMode="MID"', 'paiMaDUDDUpperMode="TOP"')
+      .replace('paiMaDUDDLowerMode="MID"', 'paiMaDUDDLowerMode="BOT"');
+    const customSwiss = importOpenGothaXml(customSwissXml);
+    expect(customSwiss.config.main.seedSystem1).toBe('split_and_random');
+    expect(customSwiss.config.main.seedSystem2).toBe('split_and_fold');
+    expect(customSwiss.config.main.drawUpDownUpperModeSystem1).toBeUndefined();
+    expect(customSwiss.config.main.drawUpDownLowerModeSystem1).toBeUndefined();
+    expect(customSwiss.config.main.seedSystem1ByMainScoreOnly).toBe(false);
+
     // Swiss XML without pairingType and with whitespace inside <PlacementParameterSet >
     const swissNoTypeXml = `
       <Tournament>
